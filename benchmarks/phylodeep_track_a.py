@@ -79,14 +79,14 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
         "param_names": ("R_0",),
         "free_indices": (0,),
         "free_bounds": (PHYLODEEP_R0_BOUNDS,),
-        "qmc_samples": 64,
+        "qmc_samples": 128,
     },
     "BDEI": {
         "theta_dim": 3,
         "param_names": ("R_0", "inc_ratio"),
         "free_indices": (0, 1),
         "free_bounds": (PHYLODEEP_R0_BOUNDS, PHYLODEEP_INCUBATION_RATIO_BOUNDS),
-        "qmc_samples": 128,
+        "qmc_samples": 256,
     },
     "BDSS": {
         "theta_dim": 4,
@@ -97,7 +97,7 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
             PHYLODEEP_X_TRANSMISSION_BOUNDS,
             PHYLODEEP_FRACTION_SS_BOUNDS,
         ),
-        "qmc_samples": 256,
+        "qmc_samples": 512,
     },
 }
 
@@ -323,6 +323,7 @@ def get_or_train_models(
     d_model: int,
     num_layers: int,
     n_ensemble: int = 1,
+    only_models: tuple[str, ...] | None = None,
     n_workers: int,
     seed: int,
     device: torch.device,
@@ -335,10 +336,11 @@ def get_or_train_models(
 
     models: dict[str, ConditionalFarmratsPointer | EnsembleConditionalPointer] = {}
     train_meta: dict[str, Any] = {}
+    target_models = MODEL_NAMES if only_models is None else tuple(only_models)
 
     need_train = [
         m
-        for m in MODEL_NAMES
+        for m in target_models
         if any(not p.exists() for p in _shape_ckpt_paths(ckpt_dir, m, n_ensemble))
     ]
     datasets: dict[str, Any] = {}
@@ -368,6 +370,8 @@ def get_or_train_models(
             )
 
     for idx, m in enumerate(MODEL_NAMES):
+        if m not in target_models:
+            continue
         spec = MODEL_SPECS[m]
         ckpt_paths = _shape_ckpt_paths(ckpt_dir, m, n_ensemble)
         members: list[ConditionalFarmratsPointer] = []
@@ -1331,6 +1335,13 @@ def main() -> None:
     parser.add_argument("--warp-per-model", type=int, default=50)
     parser.add_argument("--multi-k-groups", type=int, default=20)
     parser.add_argument("--baseline-summary", type=str, default=None)
+    parser.add_argument(
+        "--train-only-models",
+        type=str,
+        nargs="+",
+        default=None,
+        help="Train/cache only the specified subset of models and exit before A1-A4 eval.",
+    )
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
 
@@ -1349,10 +1360,17 @@ def main() -> None:
         d_model=args.d_model,
         num_layers=args.num_layers,
         n_ensemble=args.n_ensemble,
+        only_models=tuple(args.train_only_models) if args.train_only_models else None,
         n_workers=args.n_workers,
         seed=args.seed,
         device=device,
     )
+    if args.train_only_models:
+        print(
+            f"[Track A] --train-only-models {args.train_only_models} finished in "
+            f"{time.perf_counter() - t_start:.1f}s."
+        )
+        return
 
     cached_warp = None
     if args.baseline_summary is not None and Path(args.baseline_summary).exists():

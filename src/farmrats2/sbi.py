@@ -190,6 +190,12 @@ def train_conditional_pointer(
     if cfg.seed is not None:
         gen.manual_seed(cfg.seed)
 
+    dl_workers = 6 if (dev.type == "cuda" and len(train_ds) >= 2000) else 0
+    dl_kwargs: dict[str, object] = (
+        {"num_workers": dl_workers, "persistent_workers": True, "prefetch_factor": 2}
+        if dl_workers > 0
+        else {}
+    )
     if cfg.bucket_by_length:
         lengths = [len(ex.parents) for ex in train_ds.examples]
         batch_sampler = LengthBucketBatchSampler(lengths, cfg.batch_size, seed=cfg.seed)
@@ -197,6 +203,7 @@ def train_conditional_pointer(
             train_ds,
             batch_sampler=batch_sampler,
             collate_fn=collate_conditional_events,
+            **dl_kwargs,
         )
     else:
         loader = DataLoader(
@@ -205,6 +212,7 @@ def train_conditional_pointer(
             shuffle=True,
             collate_fn=collate_conditional_events,
             generator=gen,
+            **dl_kwargs,
         )
 
     optimizer = torch.optim.AdamW(

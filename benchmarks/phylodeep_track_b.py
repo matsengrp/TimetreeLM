@@ -94,7 +94,7 @@ TIMETREE_SPECS: dict[str, dict[str, Any]] = {
         "dimless_free_bounds": (PHYLODEEP_R0_BOUNDS,),
         "dimless_names": ("R_0",),
         "all_free_names": ("R_0", "infectious_period"),
-        "dimless_qmc": 32,
+        "dimless_qmc": 64,
         "tau_grid": 16,
     },
     "BDEI": {
@@ -105,7 +105,7 @@ TIMETREE_SPECS: dict[str, dict[str, Any]] = {
         "dimless_free_bounds": (PHYLODEEP_R0_BOUNDS, PHYLODEEP_INCUBATION_RATIO_BOUNDS),
         "dimless_names": ("R_0", "inc_ratio"),
         "all_free_names": ("R_0", "infectious_period", "inc_ratio"),
-        "dimless_qmc": 96,
+        "dimless_qmc": 256,
         "tau_grid": 16,
     },
     "BDSS": {
@@ -120,7 +120,7 @@ TIMETREE_SPECS: dict[str, dict[str, Any]] = {
         ),
         "dimless_names": ("R_0", "x_transmission", "fraction_ss"),
         "all_free_names": ("R_0", "infectious_period", "x_transmission", "fraction_ss"),
-        "dimless_qmc": 160,
+        "dimless_qmc": 512,
         "tau_grid": 16,
     },
 }
@@ -247,6 +247,7 @@ def get_or_train_timetree_models(
     enc_layers: int = 2,
     dec_layers: int = 2,
     n_ensemble: int = 1,
+    train_timing_only: bool = False,
     n_workers: int,
     seed: int,
     device: torch.device,
@@ -291,8 +292,12 @@ def get_or_train_timetree_models(
 
     for idx, m in enumerate(MODEL_NAMES):
         spec = TIMETREE_SPECS[m]
-        shape_model = _load_shape_model_or_ensemble(
-            track_a_dir, m, n_ensemble, device=device
+        shape_model = (
+            None
+            if train_timing_only
+            else _load_shape_model_or_ensemble(
+                track_a_dir, m, n_ensemble, device=device
+            )
         )
 
         timing_paths = _timing_ckpt_paths(ckpt_dir, m, n_ensemble)
@@ -366,11 +371,12 @@ def get_or_train_timetree_models(
         timing_combined = (
             t_members[0] if n_ensemble == 1 else EnsembleTimingDecoder(t_members).eval()
         )
-        joint_models[m] = ShapeFirstTimetreeModel(
-            shape_model,
-            timing_combined,
-            shape_param_indices=spec["shape_param_indices"],
-        )
+        if shape_model is not None:
+            joint_models[m] = ShapeFirstTimetreeModel(
+                shape_model,
+                timing_combined,
+                shape_param_indices=spec["shape_param_indices"],
+            )
         train_meta[m] = (
             t_metas[0]
             if n_ensemble == 1
@@ -1380,6 +1386,7 @@ def main() -> None:
     parser.add_argument("--enc-layers", type=int, default=2)
     parser.add_argument("--dec-layers", type=int, default=2)
     parser.add_argument("--n-ensemble", type=int, default=1)
+    parser.add_argument("--train-timing-only", action="store_true")
     parser.add_argument("--n-workers", type=int, default=min(8, os.cpu_count() or 4))
     parser.add_argument("--seed", type=int, default=2027)
     args = parser.parse_args()
@@ -1402,10 +1409,16 @@ def main() -> None:
         enc_layers=args.enc_layers,
         dec_layers=args.dec_layers,
         n_ensemble=args.n_ensemble,
+        train_timing_only=args.train_timing_only,
         n_workers=args.n_workers,
         seed=args.seed,
         device=device,
     )
+    if args.train_timing_only:
+        print(
+            f"[Track B] --train-timing-only finished in {time.perf_counter() - t_start:.1f}s."
+        )
+        return
 
     b0_res, b0_cache = run_experiment_b0_bd_parity(joint_models["BD"])
     b1_res, _ = run_experiment_b1_fig3(
