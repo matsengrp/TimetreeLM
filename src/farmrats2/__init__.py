@@ -1,6 +1,11 @@
 """FARMRATS2: Event-level parent-pointer models for ranked tree shapes."""
 
-from farmrats2.diagnostics import DiagnosticGrids, compute_diagnostic_grids
+from farmrats2.diagnostics import (
+    DiagnosticGrids,
+    compute_diagnostic_grids,
+    plot_dataset_comparison_heatmaps,
+    plot_diagnostic_heatmaps,
+)
 from farmrats2.events import (
     EventSequence,
     admissible_diagonal_steps,
@@ -83,6 +88,8 @@ __all__ = [
     "neutral_parent_probs",
     "newick_to_events",
     "parse_newick",
+    "plot_dataset_comparison_heatmaps",
+    "plot_diagnostic_heatmaps",
     "q_to_cell_hazards",
     "replay_open_lineages",
     "sample_neutral",

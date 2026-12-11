@@ -58,6 +58,8 @@ def evaluate_nll(
 ) -> float:
     """Compute exact mean negative log-likelihood over a collection of trees."""
     dev = model.current_device() if device is None else torch.device(device)
+    if model.current_device() != dev:
+        model.to(dev)
     dataset = (
         data
         if isinstance(data, EventDataset)

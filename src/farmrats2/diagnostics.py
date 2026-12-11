@@ -171,56 +171,220 @@ def compute_diagnostic_grids(
     )
 
 
+def _mask_low_count(grid: np.ndarray, counts: np.ndarray, min_count: int) -> np.ndarray:
+    """Mask entries with fewer than min_count observations as NaN."""
+    out = np.array(grid, dtype=np.float64, copy=True)
+    out[counts < min_count] = np.nan
+    return out
+
+
 def plot_diagnostic_heatmaps(
     grids: DiagnosticGrids,
     *,
     title_prefix: str = "",
+    min_count: int = 1,
+    max_rank: int | None = None,
     save_path: str | Path | None = None,
 ):
-    """Plot the three diagnostic heatmaps side by side (lazy matplotlib import)."""
+    """Plot all four lower-triangular diagnostic heatmaps for a single dataset.
+
+    Panels:
+    1. Direct pointer probability q_phi(a_i = j | s_{<i}) & diagonal r_phi(e_i = -1)
+    2. Neutral-deviation log-ratio log(q_phi / q^neut) (white = 0 at neutrality)
+    3. Hazard-recovered cell conditional probability p_{phi,i,j} (main.tex Fig. cond_prob)
+    4. Hazard-recovered cell log-likelihood log P_phi(F_{i,j} | F_{<(i,j)}) (main.tex Fig. likelihood)
+    """
     import matplotlib.pyplot as plt
     from matplotlib.colors import TwoSlopeNorm
 
-    fig, axes = plt.subplots(1, 3, figsize=(15, 4.5), constrained_layout=True)
+    s = slice(None, max_rank)
+    q_r = _mask_low_count(
+        grids.mean_q_and_r[s, s], grids.active_counts[s, s], min_count
+    )
+    off_counts = grids.active_counts[s, s].copy()
+    np.fill_diagonal(off_counts, 0)
+    log_rat = _mask_low_count(grids.mean_neutral_log_ratio[s, s], off_counts, min_count)
+    cell_p = _mask_low_count(
+        grids.mean_cell_p_lower[s, s], grids.nontrivial_counts[s, s], min_count
+    )
+    cell_lp = _mask_low_count(
+        grids.mean_cell_log_prob[s, s], grids.nontrivial_counts[s, s], min_count
+    )
+
+    fig, axes = plt.subplots(2, 2, figsize=(12, 10), constrained_layout=True)
+
+    cmap_prob = plt.get_cmap("viridis").with_extremes(bad="white")
+    cmap_div = plt.get_cmap("RdBu_r").with_extremes(bad="white")
+    cmap_cell = plt.get_cmap("magma").with_extremes(bad="white")
+    cmap_ll = plt.get_cmap("cividis").with_extremes(bad="white")
 
     # Panel 1: Direct q_phi / r_phi
-    im0 = axes[0].imshow(
-        grids.mean_q_and_r, origin="upper", vmin=0.0, vmax=1.0, cmap="viridis"
-    )
-    axes[0].set_title(f"{title_prefix}Direct $q_\\phi(a_i=j)$ & $r_\\phi(e_i=-1)$")
-    axes[0].set_xlabel("Parent rank $j$")
-    axes[0].set_ylabel("Event step $i$")
-    fig.colorbar(im0, ax=axes[0], fraction=0.046, pad=0.04)
+    im0 = axes[0, 0].imshow(q_r, origin="upper", vmin=0.0, vmax=1.0, cmap=cmap_prob)
+    axes[0, 0].set_title(f"{title_prefix}Direct $q_\\phi(a_i=j)$ & $r_\\phi(e_i=-1)$")
+    axes[0, 0].set_xlabel("Parent rank $j$")
+    axes[0, 0].set_ylabel("Event step $i$")
+    fig.colorbar(im0, ax=axes[0, 0], fraction=0.046, pad=0.04)
 
-    # Panel 2: Neutral log-ratio (centered at 0)
-    finite_lr = grids.mean_neutral_log_ratio[np.isfinite(grids.mean_neutral_log_ratio)]
-    vmax_lr = float(np.max(np.abs(finite_lr))) if finite_lr.size > 0 else 1.0
+    # Panel 2: Neutral-deviation log-ratio (centered at 0 = white)
+    finite_lr = log_rat[np.isfinite(log_rat)]
+    vmax_lr = float(np.percentile(np.abs(finite_lr), 99)) if finite_lr.size > 0 else 1.0
     vmax_lr = max(vmax_lr, 1e-3)
-    im1 = axes[1].imshow(
-        grids.mean_neutral_log_ratio,
+    im1 = axes[0, 1].imshow(
+        log_rat,
         origin="upper",
         norm=TwoSlopeNorm(vmin=-vmax_lr, vcenter=0.0, vmax=vmax_lr),
-        cmap="RdBu_r",
+        cmap=cmap_div,
     )
-    axes[1].set_title(
-        f"{title_prefix}Neutral log-ratio $\\log(q_\\phi / q^{{\\mathrm{{neut}}}})$"
+    axes[0, 1].set_title(
+        f"{title_prefix}Neutral deviation $\\log(q_\\phi / q^{{\\mathrm{{neut}}}})$"
     )
-    axes[1].set_xlabel("Parent rank $j$")
-    axes[1].set_ylabel("Event step $i$")
-    fig.colorbar(im1, ax=axes[1], fraction=0.046, pad=0.04)
+    axes[0, 1].set_xlabel("Parent rank $j$")
+    axes[0, 1].set_ylabel("Event step $i$")
+    fig.colorbar(im1, ax=axes[0, 1], fraction=0.046, pad=0.04)
 
-    # Panel 3: Hazard-recovered cell-level p_{i,j}
-    im2 = axes[2].imshow(
-        grids.mean_cell_p_lower, origin="upper", vmin=0.0, vmax=1.0, cmap="magma"
+    # Panel 3: Hazard-recovered cell p_{phi,i,j}
+    im2 = axes[1, 0].imshow(cell_p, origin="upper", vmin=0.0, vmax=1.0, cmap=cmap_cell)
+    axes[1, 0].set_title(
+        f"{title_prefix}Cell hazard $p_{{\\phi,i,j}} = P(F_{{i,j}}=L \\mid F_{{<(i,j)}})$"
     )
-    axes[2].set_title(f"{title_prefix}Recovered cell hazard $p_{{\\phi,i,j}}$")
-    axes[2].set_xlabel("Column $j$")
-    axes[2].set_ylabel("Row $i$")
-    fig.colorbar(im2, ax=axes[2], fraction=0.046, pad=0.04)
+    axes[1, 0].set_xlabel("Column $j$")
+    axes[1, 0].set_ylabel("Row $i$")
+    fig.colorbar(im2, ax=axes[1, 0], fraction=0.046, pad=0.04)
+
+    # Panel 4: Hazard-recovered cell log-likelihood
+    finite_ll = cell_lp[np.isfinite(cell_lp)]
+    vmin_ll = float(np.percentile(finite_ll, 2)) if finite_ll.size > 0 else -1.5
+    im3 = axes[1, 1].imshow(
+        cell_lp, origin="upper", vmin=vmin_ll, vmax=0.0, cmap=cmap_ll
+    )
+    axes[1, 1].set_title(
+        f"{title_prefix}Cell log-likelihood $\\log P_\\phi(F_{{i,j}} \\mid F_{{<(i,j)}})$"
+    )
+    axes[1, 1].set_xlabel("Column $j$")
+    axes[1, 1].set_ylabel("Row $i$")
+    fig.colorbar(im3, ax=axes[1, 1], fraction=0.046, pad=0.04)
 
     if save_path is not None:
         out = Path(save_path)
         out.parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(out, dpi=150)
+        fig.savefig(out, dpi=150, bbox_inches="tight")
 
     return fig, axes
+
+
+def plot_dataset_comparison_heatmaps(
+    grids_left: DiagnosticGrids,
+    grids_right: DiagnosticGrids,
+    *,
+    label_left: str = "Jaffe",
+    label_right: str = "Tang",
+    min_count: int = 5,
+    max_rank: int | None = None,
+    save_dir: str | Path | None = None,
+) -> dict[str, Path]:
+    """Render side-by-side comparison heatmaps matching main.tex + pointer diagnostics.
+
+    Produces four paired figures (left vs right on shared color scales):
+    - direct_pointer.{png,pdf}: q_phi(a_i = j | s_{<i}) and r_phi(e_i = -1 | s_{<i}, a_i)
+    - neutral_deviation.{png,pdf}: log(q_phi / q^neut) centered at 0 (white)
+    - cell_cond_prob.{png,pdf}: hazard-recovered p_{phi,i,j} (matching main.tex)
+    - cell_log_likelihood.{png,pdf}: hazard-recovered log P_phi(F_{i,j}|F_{<(i,j)})
+    """
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import TwoSlopeNorm
+
+    s = slice(None, max_rank)
+
+    def _prep(
+        g: DiagnosticGrids,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        q_r = _mask_low_count(g.mean_q_and_r[s, s], g.active_counts[s, s], min_count)
+        off_c = g.active_counts[s, s].copy()
+        np.fill_diagonal(off_c, 0)
+        lr = _mask_low_count(g.mean_neutral_log_ratio[s, s], off_c, min_count)
+        cp = _mask_low_count(
+            g.mean_cell_p_lower[s, s], g.nontrivial_counts[s, s], min_count
+        )
+        cl = _mask_low_count(
+            g.mean_cell_log_prob[s, s], g.nontrivial_counts[s, s], min_count
+        )
+        return q_r, lr, cp, cl
+
+    q_l, lr_l, cp_l, cl_l = _prep(grids_left)
+    q_r, lr_r, cp_r, cl_r = _prep(grids_right)
+
+    finite_lr = np.concatenate([lr_l[np.isfinite(lr_l)], lr_r[np.isfinite(lr_r)]])
+    vmax_lr = float(np.percentile(np.abs(finite_lr), 99)) if finite_lr.size > 0 else 1.0
+    vmax_lr = max(vmax_lr, 1e-3)
+
+    finite_cl = np.concatenate([cl_l[np.isfinite(cl_l)], cl_r[np.isfinite(cl_r)]])
+    vmin_cl = float(np.percentile(finite_cl, 2)) if finite_cl.size > 0 else -1.5
+
+    specs = [
+        (
+            "direct_pointer",
+            q_l,
+            q_r,
+            "Direct $q_\\phi(a_i=j \\mid s_{<i})$ & $r_\\phi(e_i=-1 \\mid s_{<i}, a_i)$",
+            "viridis",
+            {"vmin": 0.0, "vmax": 1.0},
+            "Parent rank $j$",
+            "Event step $i$",
+        ),
+        (
+            "neutral_deviation",
+            lr_l,
+            lr_r,
+            "Neutral deviation $\\log(q_\\phi / q^{\\mathrm{neut}})$",
+            "RdBu_r",
+            {"norm": TwoSlopeNorm(vmin=-vmax_lr, vcenter=0.0, vmax=vmax_lr)},
+            "Parent rank $j$",
+            "Event step $i$",
+        ),
+        (
+            "cell_cond_prob",
+            cp_l,
+            cp_r,
+            "Cell conditional probability $p_{\\phi,i,j} = P(F_{i,j}=L_F \\mid F_{<(i,j)})$",
+            "magma",
+            {"vmin": 0.0, "vmax": 1.0},
+            "Column $j$",
+            "Row $i$",
+        ),
+        (
+            "cell_log_likelihood",
+            cl_l,
+            cl_r,
+            "Cell log-likelihood $\\log P_\\phi(F_{i,j} \\mid F_{<(i,j)})$",
+            "cividis",
+            {"vmin": vmin_cl, "vmax": 0.0},
+            "Column $j$",
+            "Row $i$",
+        ),
+    ]
+
+    saved: dict[str, Path] = {}
+    for key, arr_l, arr_r, suptitle, cmap_name, im_kwargs, xlabel, ylabel in specs:
+        cmap = plt.get_cmap(cmap_name).with_extremes(bad="white")
+        fig, axes = plt.subplots(1, 2, figsize=(11.5, 5.0), constrained_layout=True)
+        for ax, arr, lbl in [
+            (axes[0], arr_l, label_left),
+            (axes[1], arr_r, label_right),
+        ]:
+            im = ax.imshow(arr, origin="upper", cmap=cmap, **im_kwargs)
+            ax.set_title(lbl)
+            ax.set_xlabel(xlabel)
+            ax.set_ylabel(ylabel)
+        fig.suptitle(suptitle)
+        fig.colorbar(im, ax=axes.ravel().tolist(), fraction=0.025, pad=0.02)
+        if save_dir is not None:
+            out_dir = Path(save_dir)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            png_path = out_dir / f"{key}.png"
+            pdf_path = out_dir / f"{key}.pdf"
+            fig.savefig(png_path, dpi=150, bbox_inches="tight")
+            fig.savefig(pdf_path, bbox_inches="tight")
+            saved[key] = png_path
+        plt.close(fig)
+
+    return saved

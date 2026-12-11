@@ -9,7 +9,11 @@ import numpy as np
 import pytest
 import torch
 
-from farmrats2.diagnostics import compute_diagnostic_grids
+from farmrats2.diagnostics import (
+    compute_diagnostic_grids,
+    plot_dataset_comparison_heatmaps,
+    plot_diagnostic_heatmaps,
+)
 from farmrats2.events import (
     EventSequence,
     ballot_diagonal_prob_minus,
@@ -313,6 +317,50 @@ def test_diagnostics_zero_at_neutral_init_and_matches_log_prob() -> None:
     with torch.no_grad():
         event_lp = float(model.log_prob(one_seq).item())
     assert math.isclose(cell_sum, event_lp, rel_tol=1e-5, abs_tol=1e-5)
+
+
+def test_diagnostic_heatmap_plotting_smoke(tmp_path: Path) -> None:
+    """Verify 4-panel and side-by-side comparison heatmap rendering without display."""
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    torch.manual_seed(23)
+    model = FarmratsPointer(
+        PointerConfig(isochronous=False, d_model=16, num_heads=2, num_layers=1)
+    )
+    _randomize_all_weights(model, seed=24)
+    rng = np.random.default_rng(25)
+    seqs_a = [sample_neutral(n, isochronous=False, rng=rng) for n in [4, 5, 6, 6]]
+    seqs_b = [sample_neutral(n, isochronous=False, rng=rng) for n in [4, 5, 6, 6]]
+
+    grids_a = compute_diagnostic_grids(model, seqs_a)
+    grids_b = compute_diagnostic_grids(model, seqs_b)
+
+    single_png = tmp_path / "single.png"
+    fig, _ = plot_diagnostic_heatmaps(grids_a, save_path=single_png)
+    plt.close(fig)
+    assert single_png.exists() and single_png.stat().st_size > 0
+
+    comp_dir = tmp_path / "comparison"
+    saved = plot_dataset_comparison_heatmaps(
+        grids_a,
+        grids_b,
+        label_left="Jaffe",
+        label_right="Tang",
+        min_count=1,
+        save_dir=comp_dir,
+    )
+    assert set(saved.keys()) == {
+        "direct_pointer",
+        "neutral_deviation",
+        "cell_cond_prob",
+        "cell_log_likelihood",
+    }
+    for key in saved:
+        assert (comp_dir / f"{key}.png").exists()
+        assert (comp_dir / f"{key}.pdf").exists()
 
 
 def test_training_smoke_and_checkpoint_round_trip(tmp_path: Path) -> None:
