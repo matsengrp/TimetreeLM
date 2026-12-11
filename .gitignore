@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+dist/
+build/
+.venv/
+
+# Testing & linting
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Notebooks & outputs
+.ipynb_checkpoints/
+results/
+outputs/
+*.pt
+*.pth
+*.ckpt
+
+# OS & editor
+.DS_Store
+.vscode/
+.idea/
