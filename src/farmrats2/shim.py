@@ -212,6 +212,8 @@ def pad_f_matrix(f_mat: torch.Tensor, target_m: int) -> torch.Tensor:
 def cell_model_to_event_conditionals(
     cell_model: torch.nn.Module,
     seq: EventSequence,
+    *,
+    probe_batch_size: int = 4,
 ) -> tuple[list[torch.Tensor], list[torch.Tensor | None]]:
     """Extract exact event-level conditionals (q, r) from a lexicographic farmrats model.
 
@@ -264,12 +266,18 @@ def cell_model_to_event_conditionals(
             pad_f_matrix(events_to_f_matrix(probe_seq, dtype=torch.float32), target_m)
         )
 
-    batch = torch.stack(probe_mats, dim=0).to(device)
-    entry_log_probs, _ = cell_model.f_mats_to_entry_log_probs(
-        batch, return_possible=True
-    )
-    # entry_log_probs[:, :, 0] is log P(F_{i,j} = L_F(i,j) | F_{<(i,j)})
-    p_lower_all = entry_log_probs[:, :, 0].exp().to(dtype=torch.float64, device="cpu")
+    p_lower_chunks: list[torch.Tensor] = []
+    for start in range(0, len(probe_mats), probe_batch_size):
+        batch = torch.stack(probe_mats[start : start + probe_batch_size], dim=0).to(
+            device
+        )
+        entry_log_probs, _ = cell_model.f_mats_to_entry_log_probs(
+            batch, return_possible=True
+        )
+        p_lower_chunks.append(
+            entry_log_probs[:, :, 0].exp().to(dtype=torch.float64, device="cpu")
+        )
+    p_lower_all = torch.cat(p_lower_chunks, dim=0)
 
     q_list: list[torch.Tensor] = []
     r_minus_list: list[torch.Tensor | None] = []

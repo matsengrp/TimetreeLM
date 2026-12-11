@@ -306,3 +306,61 @@ def test_newick_parsing_against_reference_on_unambiguous_trees() -> None:
         ref_fm.heterochronous_ranked_tree_shape_from_time_tree(ete_tree)
         ref_mat = ref_fm.tree_to_f_mat(ete_tree, isochronous=False)
         assert torch.equal(events_to_f_matrix(seq, dtype=ref_mat.dtype), ref_mat)
+
+
+_SHARED_JAFFE_RUN = (
+    "/fh/fast/matsen_e/shared/farmrats/results/jaffe_traversal_3_50_train_test/"
+    "20261117_124345/xf_shared_shared_vt_medium_lex_logl_tips50_logl/run_0"
+)
+
+
+@pytest.mark.skipif(
+    not __import__("pathlib").Path(_SHARED_JAFFE_RUN, "model_checkpoint.pt").exists(),
+    reason="Shared Jaffe lexicographic checkpoint not mounted",
+)
+def test_exact_equivalence_on_shared_jaffe_checkpoint() -> None:
+    """Verify Theorem 2 exact likelihood match on a real trained 50-tip Jaffe checkpoint."""
+    import json
+    from pathlib import Path
+
+    run_dir = Path(_SHARED_JAFFE_RUN)
+    cfg = json.loads((run_dir / "job_config.json").read_text())
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    cell_model = create_model(
+        ModelType(cfg["model_type"]),
+        n_tips=cfg["n_tips"],
+        isochronous=cfg.get("isochronous", False),
+        traversal=Traversal(cfg["model_params"]["traversal"]),
+        **{k: v for k, v in cfg["model_params"].items() if k != "traversal"},
+    ).to(device)
+    state = torch.load(
+        run_dir / "model_checkpoint.pt", map_location=device, weights_only=False
+    )
+    cell_model.load_state_dict(state)
+    cell_model.eval()
+
+    test_mats = torch.load(
+        run_dir.parent.parent / "real_samples/test_f_mats.pt",
+        map_location="cpu",
+        weights_only=False,
+    )
+    # Check several trees spanning small to medium tip counts.
+    checked = 0
+    seen_sizes: set[int] = set()
+    for f_pad in test_mats:
+        seq = f_matrix_to_events(f_pad, isochronous=False, unpad=True)
+        if seq.n_tips in seen_sizes or seq.n_tips not in {3, 5, 10, 20}:
+            continue
+        seen_sizes.add(seq.n_tips)
+        with torch.no_grad():
+            ref_lp = float(cell_model(f_pad.unsqueeze(0).float().to(device)).item())
+        q_list, r_list = cell_model_to_event_conditionals(
+            cell_model, seq, probe_batch_size=4
+        )
+        ev_lp = float(event_conditionals_log_prob(seq, q_list, r_list).item())
+        assert math.isclose(ev_lp, ref_lp, rel_tol=1e-5, abs_tol=1e-4)
+        checked += 1
+        if checked == 4:
+            break
+    assert checked == 4
