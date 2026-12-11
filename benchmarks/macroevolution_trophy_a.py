@@ -355,7 +355,7 @@ def get_or_train_macro_models(
                         config=TrainConfig(
                             epochs=shape_epochs,
                             batch_size=batch_size,
-                            lr=1e-3,
+                            lr=5e-4 if d_model >= 128 else 1e-3,
                             weight_decay=1e-4,
                             grad_clip=0.5,
                             scheduler="cosine",

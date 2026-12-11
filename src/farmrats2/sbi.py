@@ -218,11 +218,19 @@ def train_conditional_pointer(
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay
     )
-    scheduler = (
-        torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, cfg.epochs))
-        if cfg.scheduler == "cosine"
-        else None
-    )
+    steps_per_epoch = max(1, len(loader))
+    total_steps = max(1, cfg.epochs * steps_per_epoch)
+    warmup_steps = min(steps_per_epoch, max(1, total_steps // 10))
+
+    def _lr_lambda(step: int) -> float:
+        if step < warmup_steps:
+            return float(step + 1) / float(warmup_steps)
+        if cfg.scheduler != "cosine":
+            return 1.0
+        prog = float(step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+        return 0.5 * (1.0 + float(np.cos(np.pi * min(1.0, prog))))
+
+    scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=_lr_lambda)
 
     train_hist: list[float] = []
     val_hist: list[float] = []
@@ -230,6 +238,8 @@ def train_conditional_pointer(
     best_state: dict[str, torch.Tensor] | None = None
 
     use_amp = cfg.amp and dev.type == "cuda"
+    if dev.type == "cuda":
+        torch.set_float32_matmul_precision("high")
     t0 = time.perf_counter()
     for _ in range(cfg.epochs):
         model.train()
@@ -246,15 +256,16 @@ def train_conditional_pointer(
                 else contextlib.nullcontext()
             )
             with ctx:
-                loss = -model(batch, theta, model_id=mid_in).float().mean()
+                lp = model(batch, theta, model_id=mid_in).float()
+                denom = batch.lengths.clamp_min(1).to(dtype=lp.dtype)
+                loss = (-lp / denom).mean()
             loss.backward()
             if cfg.grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
             optimizer.step()
-            ep_loss += float(loss.item()) * batch.batch_size
-            n_seen += batch.batch_size
-        if scheduler is not None:
             scheduler.step()
+            ep_loss += float((-lp).sum().item())
+            n_seen += batch.batch_size
         train_hist.append(ep_loss / n_seen)
 
         if val_ds is not None:
