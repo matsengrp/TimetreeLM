@@ -958,10 +958,18 @@ def run_experiment_b2_multi_k(
     )
     n_groups = len(groups)
 
-    print(f"  Running live PhyloDeep on {len(all_nwks)} replicate trees...")
-    t0 = time.perf_counter()
-    pd_live = run_live_phylodeep_batch(all_nwks, all_sp)
-    print(f"  Live PhyloDeep finished in {time.perf_counter() - t0:.1f}s")
+    pd_cache_path = track_a_dir / "multi_k_phylodeep_live.pkl"
+    if pd_cache_path.exists():
+        print(f"  Loading cached PhyloDeep predictions from {pd_cache_path}")
+        with open(pd_cache_path, "rb") as f:
+            pd_live = pickle.load(f)
+    else:
+        print(f"  Running live PhyloDeep on {len(all_nwks)} replicate trees...")
+        t0 = time.perf_counter()
+        pd_live = run_live_phylodeep_batch(all_nwks, all_sp)
+        with open(pd_cache_path, "wb") as f:
+            pickle.dump(pd_live, f)
+        print(f"  Live PhyloDeep finished in {time.perf_counter() - t0:.1f}s")
 
     print(
         f"  Evaluating factored Shape-First timetree likelihoods on {len(all_tts)} trees..."
