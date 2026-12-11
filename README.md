@@ -116,3 +116,21 @@ For comparison at $n = 50$ (batch size 8), a smaller cell-level lexicographic tr
 | Ranked Aldous $\beta$-splitting (iso, $\beta \in [-1.5, 4]$) | 51.330 vs. 51.353 (`+0.023`) | $\beta$: `0.964` / `0.928` / `0.401` (exact: `0.378`) | 85.0% ($K=1$: 95.0%, $K=10$: 92.5%) | `-0.96` |
 | Discriminatory Coalescent (het, $d \in [0, 0.9], p \in [0, 5]$) | 53.761 vs. 53.944 (`+0.184`) | $d$: `0.984` / `0.961` / `0.040`; $p$: `0.983` / `0.967` / `0.246` | $d$: 93.3%, $p$: 86.7% | `[-0.10, +0.04]` |
 | 4D Parametric Pointer (het, $\theta \in [-1.5, 1.5]^4$) | 36.994 vs. 37.019 (`+0.025`) | $\theta_0$: `0.985`/`0.968`, $\theta_2$: `0.994`/`0.985`, $\theta_3$: `0.926`/`0.827`, $\theta_1$: `0.791` | — (autodiff MLE) | `[-0.51, -0.04, +0.44, -0.57]` |
+
+### 5. Viral Phylodynamics Benchmark vs. PhyloDeep & BEAST2 (`benchmarks/phylodeep_track_a.py`, `benchmarks/phylodeep_track_b.py`)
+
+Benchmarked on PhyloDeep's published `LARGE` `Fig_3` 300-tree test set ($n \in [200, 500]$, 100 trees/model across BD, BDEI, BDSS), training `FARMRATS-SBI` (`Shape-First` timetree NLE) on **6,000 trees/model** (667× fewer than PhyloDeep's 4M trees/model):
+
+- **Analytical BD density parity (`Fig_3` 100 BD trees):** Exact Stadler unlabeled BD NLL `1109.32` vs. `Shape-First` NLE `1110.98` (**$r = 0.99999$**, mean gap **`0.0029` nats/event**, exact $+\log(n!)$ labeled-vs-unlabeled offset `4.55e-13`).
+- **3-way model selection (`Fig_3` 300 trees):** `Shape-First` Timetree **`93.3%`** (`BD 87%`, `BDEI 97%`, `BDSS 96%`), Ranked-Shape-Only **`91.7%`**, vs. published PhyloDeep `CNN-CBLV` (**`91.7%`**) and `FFNN-SS` (**`91.7%`**).
+- **Monotone clock-warp stress test (150 `Fig_3` trees):** Ranked-shape `FARMRATS-SBI` is bit-for-bit invariant (**`90.7%`**, `diff = 0.0`, $R_0$ MRE `0.096`) under power ($\alpha \in \{0.5, 2.0\}$) and piecewise $4\times$ warps, while `CNN-CBLV` drops to `72.0%–74.0%` and `FFNN-SS` drops to `68.7%–71.3%`.
+- **Nested Shape-vs.-Timing Fisher decomposition:** `88.8%` of BDSS $X_{\mathrm{SS}}$ and `83.8%` of BDSS $f_{\mathrm{SS}}$ Fisher information lives in ranked tree shape alone (`0.0%` for absolute timescale $1/\gamma$); `KL(BD || Neutral)` puts `0.0%` (`0.02` / `138.26` nats) off-diagonal.
+
+### 6. Macroevolutionary Trophy Application (`benchmarks/macroevolution_trophy_a.py`)
+
+Isochronous `Shape-First` NLE across `CRBD`, `DD`, `Protracted`, and `ClaDS` ($n \in [50, 700]$, 6,000 train trees/model):
+
+- **Gate G1 zero-shape control:** Trained `CRBD` shape control gives `KL(CRBD_shape || Yule) = 0.0001` nats/tree.
+- **4-way model selection (400 held-out trees):** **`85.5%`** (`CRBD 78%`, `DD 75%`, `Protracted 99%`, `ClaDS 90%`); `ClaDS` nested Fisher decomposition shows **`89.4%`** of $\sigma$ and **`64.6%`** of $\alpha_{\mathrm{clads}}$ information resides in ranked shape alone (`100.0%` of $\tau = 1/\lambda_0$ in waiting times).
+- **Resolving `de-la-Pena2026-dz`'s empirical clades:** All three empirical phylogenies overwhelmingly favor `ClaDS` under both full timetree and clock-free ranked shape (`cetaceans` $n=87$: $\log\mathrm{BF} = +13.0$ / $+15.1$; `conifers` $n=489$: $+60.2$ / $+52.3$; `eucalypts` $n=674$: $+676.3$ / $+546.6$), and posterior-predictive `ClaDS` resolves the Colless tree-balance inadequacy on `cetaceans` and `eucalypts` where homogeneous models fail.
+- **All 42 empirical Jetz bird clades ($n \in [54, 316]$, `Maliet2018-bm` / Maliet et al. 2019):** Per-clade `Shape-First` posteriors correlate strongly with published ClaDS2 MCMC MAPs ($\sigma$: $r = 0.812$, $\alpha$: $r = 0.868$, $\log \lambda_0$: $r = 0.886$); exact 42-clade pooling favors `ClaDS` by $+252.1$ log-BF over `DD` and $+440.0$ over `CRBD` (`+330.8` from ranked shape alone).
