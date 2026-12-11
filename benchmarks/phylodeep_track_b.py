@@ -45,6 +45,7 @@ from benchmarks.phylodeep_bridge import (
     run_live_phylodeep_batch,
 )
 from benchmarks.phylodeep_track_a import confusion_and_accuracy, regression_metrics
+from farmrats2.conditional import EnsembleConditionalPointer
 from farmrats2.phylodynamics import (
     PHYLODEEP_FRACTION_SS_BOUNDS,
     PHYLODEEP_INCUBATION_RATIO_BOUNDS,
@@ -69,6 +70,7 @@ from farmrats2.timetree import (
 )
 from farmrats2.timetree_model import (
     ConditionalTimingDecoder,
+    EnsembleTimingDecoder,
     ShapeFirstTimetreeModel,
     TimingDecoderConfig,
     load_timing_checkpoint,
@@ -200,6 +202,39 @@ def simulate_timetree_split(
     }
 
 
+def _timing_ckpt_paths(ckpt_dir: Path, model_name: str, n_ensemble: int) -> list[Path]:
+    if n_ensemble == 1:
+        return [ckpt_dir / f"{model_name}_timing.pt"]
+    return [ckpt_dir / f"{model_name}_timing_ens{k}.pt" for k in range(n_ensemble)]
+
+
+def _load_shape_model_or_ensemble(
+    track_a_dir: Path,
+    model_name: str,
+    n_ensemble: int,
+    device: torch.device,
+):
+    ckpt_dir = track_a_dir / "checkpoints"
+    if n_ensemble == 1:
+        p = ckpt_dir / f"{model_name}_shape.pt"
+        if not p.exists():
+            raise FileNotFoundError(
+                f"Track A shape checkpoint missing at {p}; run Track A first."
+            )
+        m, _ = load_conditional_checkpoint(p, device=device)
+        return m.eval()
+    members = []
+    for k in range(n_ensemble):
+        p = ckpt_dir / f"{model_name}_shape_ens{k}.pt"
+        if not p.exists():
+            raise FileNotFoundError(
+                f"Track A shape ensemble checkpoint missing at {p}; run Track A with --n-ensemble {n_ensemble}."
+            )
+        m, _ = load_conditional_checkpoint(p, device=device)
+        members.append(m.eval())
+    return EnsembleConditionalPointer(members).eval()
+
+
 def get_or_train_timetree_models(
     out_dir: Path,
     track_a_dir: Path,
@@ -209,6 +244,9 @@ def get_or_train_timetree_models(
     epochs: int,
     batch_size: int,
     d_model: int,
+    enc_layers: int = 2,
+    dec_layers: int = 2,
+    n_ensemble: int = 1,
     n_workers: int,
     seed: int,
     device: torch.device,
@@ -217,7 +255,11 @@ def get_or_train_timetree_models(
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     data_cache = out_dir / f"timetree_data_{n_train}_{n_val}_s{seed}.pkl"
 
-    need_train = [m for m in MODEL_NAMES if not (ckpt_dir / f"{m}_timing.pt").exists()]
+    need_train = [
+        m
+        for m in MODEL_NAMES
+        if any(not p.exists() for p in _timing_ckpt_paths(ckpt_dir, m, n_ensemble))
+    ]
     datasets: dict[str, Any] = {}
     if need_train:
         if data_cache.exists():
@@ -249,82 +291,97 @@ def get_or_train_timetree_models(
 
     for idx, m in enumerate(MODEL_NAMES):
         spec = TIMETREE_SPECS[m]
-        shape_ckpt = track_a_dir / "checkpoints" / f"{m}_shape.pt"
-        if not shape_ckpt.exists():
-            raise FileNotFoundError(
-                f"Track A shape checkpoint missing at {shape_ckpt}; run Track A first."
-            )
-        shape_model, _ = load_conditional_checkpoint(shape_ckpt, device=device)
+        shape_model = _load_shape_model_or_ensemble(
+            track_a_dir, m, n_ensemble, device=device
+        )
 
-        timing_ckpt = ckpt_dir / f"{m}_timing.pt"
-        if timing_ckpt.exists():
-            print(f"[Model] Loading existing timing checkpoint {timing_ckpt}")
-            timing_model, extra = load_timing_checkpoint(timing_ckpt, device=device)
-        else:
-            tcfg_model = TimingDecoderConfig(
-                theta_dim=spec["theta_dim"],
-                timescale_index=spec["timescale_index"],
-                include_root_stem=True,
-                d_model=d_model,
-                d_cond=d_model,
-                num_heads=4,
-                num_encoder_layers=2,
-                num_decoder_layers=2,
-                num_mixtures=8,
-                dropout=0.05,
-            )
-            timing_model = ConditionalTimingDecoder(tcfg_model)
-            print(
-                f"[Train Timing] {m:4s} (theta_dim={spec['theta_dim']}, "
-                f"params={timing_model.num_parameters():,}, epochs={epochs}, batch={batch_size})..."
-            )
-            tcfg = TrainConfig(
-                epochs=epochs,
-                batch_size=batch_size,
-                lr=2e-3,
-                weight_decay=1e-4,
-                grad_clip=1.0,
-                scheduler="cosine",
-                restore_best=True,
-                seed=seed + idx,
-                device=str(device),
-                amp=True,
-                bucket_by_length=True,
-            )
-            ds = datasets[m]
-            res = train_timing_decoder(
-                timing_model,
-                ds["train_tts"],
-                ds["train_thetas"],
-                val_timetrees=ds["val_tts"],
-                val_thetas=ds["val_thetas"],
-                config=tcfg,
-                loss_mode="per_event",
-            )
-            extra = {
-                "n_train": n_train,
-                "n_val": n_val,
-                "epochs": epochs,
-                "best_val_nll": res.best_val_nll,
-                "final_train_nll": res.train_nll_history[-1],
-                "elapsed_seconds": res.elapsed_seconds,
-                "train_nll_history": res.train_nll_history,
-                "val_nll_history": res.val_nll_history,
-            }
-            save_timing_checkpoint(timing_ckpt, timing_model, extra=extra)
-            print(
-                f"  {m:4s} timing done in {res.elapsed_seconds:.1f}s | "
-                f"train NLL={res.train_nll_history[-1]:.2f} | best val NLL={res.best_val_nll:.2f}"
-            )
+        timing_paths = _timing_ckpt_paths(ckpt_dir, m, n_ensemble)
+        t_members: list[ConditionalTimingDecoder] = []
+        t_metas: list[dict[str, Any]] = []
+        for ens_idx, timing_ckpt in enumerate(timing_paths):
+            if timing_ckpt.exists():
+                print(f"[Model] Loading existing timing checkpoint {timing_ckpt}")
+                timing_model, extra = load_timing_checkpoint(timing_ckpt, device=device)
+            else:
+                tcfg_model = TimingDecoderConfig(
+                    theta_dim=spec["theta_dim"],
+                    timescale_index=spec["timescale_index"],
+                    include_root_stem=True,
+                    d_model=d_model,
+                    d_cond=d_model,
+                    num_heads=4,
+                    num_encoder_layers=enc_layers,
+                    num_decoder_layers=dec_layers,
+                    num_mixtures=8,
+                    dropout=0.05,
+                )
+                timing_model = ConditionalTimingDecoder(tcfg_model)
+                print(
+                    f"[Train Timing] {m:4s} [ens {ens_idx + 1}/{n_ensemble}] "
+                    f"(theta_dim={spec['theta_dim']}, "
+                    f"params={timing_model.num_parameters():,}, epochs={epochs}, batch={batch_size})..."
+                )
+                tcfg = TrainConfig(
+                    epochs=epochs,
+                    batch_size=batch_size,
+                    lr=2e-3,
+                    weight_decay=1e-4,
+                    grad_clip=1.0,
+                    scheduler="cosine",
+                    restore_best=True,
+                    seed=seed + 1000 * ens_idx + idx,
+                    device=str(device),
+                    amp=True,
+                    bucket_by_length=True,
+                )
+                ds = datasets[m]
+                res = train_timing_decoder(
+                    timing_model,
+                    ds["train_tts"],
+                    ds["train_thetas"],
+                    val_timetrees=ds["val_tts"],
+                    val_thetas=ds["val_thetas"],
+                    config=tcfg,
+                    loss_mode="per_event",
+                )
+                extra = {
+                    "n_train": n_train,
+                    "n_val": n_val,
+                    "epochs": epochs,
+                    "ens_idx": ens_idx,
+                    "best_val_nll": res.best_val_nll,
+                    "final_train_nll": res.train_nll_history[-1],
+                    "elapsed_seconds": res.elapsed_seconds,
+                    "train_nll_history": res.train_nll_history,
+                    "val_nll_history": res.val_nll_history,
+                }
+                save_timing_checkpoint(timing_ckpt, timing_model, extra=extra)
+                print(
+                    f"  {m:4s} [ens {ens_idx + 1}/{n_ensemble}] timing done in {res.elapsed_seconds:.1f}s | "
+                    f"train NLL={res.train_nll_history[-1]:.2f} | best val NLL={res.best_val_nll:.2f}"
+                )
+            t_members.append(timing_model.eval())
+            t_metas.append(extra)
 
-        timing_model.eval()
-        shape_model.eval()
+        timing_combined = (
+            t_members[0] if n_ensemble == 1 else EnsembleTimingDecoder(t_members).eval()
+        )
         joint_models[m] = ShapeFirstTimetreeModel(
             shape_model,
-            timing_model,
+            timing_combined,
             shape_param_indices=spec["shape_param_indices"],
         )
-        train_meta[m] = extra
+        train_meta[m] = (
+            t_metas[0]
+            if n_ensemble == 1
+            else {
+                "n_ensemble": n_ensemble,
+                "members": t_metas,
+                "mean_best_val_nll": float(
+                    np.mean([mm["best_val_nll"] for mm in t_metas])
+                ),
+            }
+        )
 
     return joint_models, train_meta
 
@@ -1312,6 +1369,9 @@ def main() -> None:
     parser.add_argument("--epochs", type=int, default=15)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--d-model", type=int, default=64)
+    parser.add_argument("--enc-layers", type=int, default=2)
+    parser.add_argument("--dec-layers", type=int, default=2)
+    parser.add_argument("--n-ensemble", type=int, default=1)
     parser.add_argument("--n-workers", type=int, default=min(8, os.cpu_count() or 4))
     parser.add_argument("--seed", type=int, default=2027)
     args = parser.parse_args()
@@ -1331,6 +1391,9 @@ def main() -> None:
         epochs=args.epochs,
         batch_size=args.batch_size,
         d_model=args.d_model,
+        enc_layers=args.enc_layers,
+        dec_layers=args.dec_layers,
+        n_ensemble=args.n_ensemble,
         n_workers=args.n_workers,
         seed=args.seed,
         device=device,

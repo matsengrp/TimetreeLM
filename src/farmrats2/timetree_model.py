@@ -41,6 +41,7 @@ from farmrats2.conditional import (
     ConditionalFarmratsPointer,
     ConditionalTransformerBlock,
     ConditioningEncoder,
+    EnsembleConditionalPointer,
 )
 from farmrats2.events import EventSequence
 from farmrats2.sbi import LengthBucketBatchSampler
@@ -354,13 +355,13 @@ class ConditionalTimingDecoder(nn.Module):
             u_target = torch.log(n_open_f * wt_f)
         return log_pi, mu, sigma, u_target
 
-    def forward(
+    def step_log_probs(
         self,
         batch: TimetreeBatch,
         theta: torch.Tensor,
         model_id: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Return per-timetree timing log-density log p_{phi_t}(Delta t | s, n, M, theta)."""
+        """Return per-step timing log-densities of shape (B, T), zeroed outside step_mask."""
         log_pi, mu, sigma, u_target = self.forward_mixture_params(
             batch, theta, model_id=model_id
         )
@@ -370,8 +371,16 @@ class ConditionalTimingDecoder(nn.Module):
         u_lp = torch.logsumexp(comp_lp, dim=-1)  # (B, T)
         # Exact Jacobian: d(u_tilde_i) / d(Delta t_i) = 1 / Delta t_i.
         step_lp = u_lp - torch.log(batch.waiting_times.to(dtype=out_dtype))
-        step_lp = torch.where(batch.step_mask, step_lp, torch.zeros_like(step_lp))
-        return step_lp.sum(dim=-1)
+        return torch.where(batch.step_mask, step_lp, torch.zeros_like(step_lp))
+
+    def forward(
+        self,
+        batch: TimetreeBatch,
+        theta: torch.Tensor,
+        model_id: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Return per-timetree timing log-density log p_{phi_t}(Delta t | s, n, M, theta)."""
+        return self.step_log_probs(batch, theta, model_id=model_id).sum(dim=-1)
 
     def log_prob(
         self,
@@ -476,13 +485,93 @@ class ConditionalTimingDecoder(nn.Module):
         return Timetree(seq=seq, waiting_times=sampled_wt, root_stem=None)
 
 
+class EnsembleTimingDecoder(nn.Module):
+    """Per-step mixture ensemble of ConditionalTimingDecoder models.
+
+    Defines a strictly normalized, dimensionally equivariant timing density:
+        p_ens(Delta t_i | s_{<=i}, Delta t_{<i}, theta) = (1 / M) sum_r p_{psi_r}(Delta t_i | ...).
+    """
+
+    def __init__(self, members: list[ConditionalTimingDecoder]) -> None:
+        super().__init__()
+        if len(members) == 0:
+            raise ValueError("EnsembleTimingDecoder requires at least one member")
+        ref = members[0].config
+        for m in members[1:]:
+            if m.config.theta_dim != ref.theta_dim:
+                raise ValueError("All timing ensemble members must share theta_dim")
+            if m.config.include_root_stem != ref.include_root_stem:
+                raise ValueError(
+                    "All timing ensemble members must share include_root_stem"
+                )
+        self.members = nn.ModuleList(members)
+        self.config = ref
+
+    def current_device(self) -> torch.device:
+        return self.members[0].current_device()
+
+    def current_dtype(self) -> torch.dtype:
+        return self.members[0].current_dtype()
+
+    def num_parameters(self) -> int:
+        return sum(m.num_parameters() for m in self.members)
+
+    def step_log_probs(
+        self,
+        batch: TimetreeBatch,
+        theta: torch.Tensor,
+        model_id: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if len(self.members) == 1:
+            return self.members[0].step_log_probs(batch, theta, model_id=model_id)
+        log_m = math.log(len(self.members))
+        stacked = torch.stack(
+            [m.step_log_probs(batch, theta, model_id=model_id) for m in self.members],
+            dim=0,
+        )
+        ens_step = torch.logsumexp(stacked, dim=0) - log_m
+        return torch.where(batch.step_mask, ens_step, torch.zeros_like(ens_step))
+
+    def forward(
+        self,
+        batch: TimetreeBatch,
+        theta: torch.Tensor,
+        model_id: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return self.step_log_probs(batch, theta, model_id=model_id).sum(dim=-1)
+
+    def log_prob(
+        self,
+        timetrees: Timetree | list[Timetree],
+        theta: torch.Tensor,
+        model_id: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        tt_list = [timetrees] if isinstance(timetrees, Timetree) else timetrees
+        device = self.current_device()
+        dtype = self.current_dtype()
+        batch = collate_timetrees(
+            tt_list,
+            include_root_stem=self.config.include_root_stem,
+            depth_norm=self.config.depth_norm,
+            dtype=dtype,
+        ).to(device)
+        th_t = theta.to(device=device, dtype=dtype)
+        if th_t.ndim == 1:
+            th_t = th_t.unsqueeze(0).expand(batch.batch_size, -1)
+        if model_id is not None:
+            model_id = model_id.to(device=device)
+            if model_id.ndim == 0:
+                model_id = model_id.expand(batch.batch_size)
+        return self.forward(batch, th_t, model_id=model_id)
+
+
 class ShapeFirstTimetreeModel(nn.Module):
     """Joint Shape-First timetree model P_{phi_F}(s | theta) * p_{phi_t}(Delta t | s, theta)."""
 
     def __init__(
         self,
-        shape_model: ConditionalFarmratsPointer,
-        timing_model: ConditionalTimingDecoder,
+        shape_model: ConditionalFarmratsPointer | EnsembleConditionalPointer,
+        timing_model: ConditionalTimingDecoder | EnsembleTimingDecoder,
         *,
         shape_param_indices: tuple[int, ...] | None = None,
     ) -> None:

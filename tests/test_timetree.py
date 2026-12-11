@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
 from farmrats2.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
@@ -317,3 +318,112 @@ def test_bd_analytical_density_parity_and_nested_fisher() -> None:
     assert math.isclose(float(nf.fisher_shape[1, 1]), 0.0, abs_tol=1e-12)
     assert float(nf.fisher_timing[1, 1]) > 0.1
     assert float(nf.shape_fraction_diag[1]) == 0.0
+
+
+@pytest.mark.parametrize("isochronous", [True, False])
+def test_ensemble_conditional_pointer_normalization_and_jensen(
+    isochronous: bool,
+) -> None:
+    """Per-step mixture ensemble is strictly normalized and obeys Jensen's inequality."""
+    from farmrats2.conditional import (
+        ConditionalFarmratsPointer,
+        ConditionalPointerConfig,
+        EnsembleConditionalPointer,
+    )
+    from farmrats2.events import enumerate_event_sequences
+
+    n_tips = 4
+    seqs = enumerate_event_sequences(n_tips, isochronous=isochronous)
+    members = []
+    for seed in range(3):
+        torch.manual_seed(100 + seed)
+        m = ConditionalFarmratsPointer(
+            ConditionalPointerConfig(
+                theta_dim=2,
+                isochronous=isochronous,
+                d_model=16,
+                d_cond=16,
+                num_heads=2,
+                num_layers=1,
+            )
+        )
+        # Perturb output heads away from zero so members genuinely differ.
+        with torch.no_grad():
+            for p in m.parameters():
+                p.add_(0.25 * torch.randn_like(p))
+        m.eval()
+        members.append(m)
+
+    ens = EnsembleConditionalPointer(members)
+    theta = torch.tensor([1.5, 0.4], dtype=torch.float32)
+    with torch.no_grad():
+        ens_lps = ens.log_prob(seqs, theta)
+        total_prob = float(torch.exp(ens_lps).sum().item())
+        assert math.isclose(total_prob, 1.0, rel_tol=1e-5, abs_tol=1e-5)
+
+        member_lps = torch.stack([m.log_prob(seqs, theta) for m in members], dim=0)
+        mean_member_nll = float(-member_lps.mean().item())
+        ens_nll = float(-ens_lps.mean().item())
+        assert ens_nll < mean_member_nll
+
+
+def test_ensemble_timing_decoder_equivariance_and_jensen() -> None:
+    """Per-step timing ensemble preserves exact dimensional equivariance and Jensen's inequality."""
+    from farmrats2.timetree_model import EnsembleTimingDecoder
+
+    rng = np.random.default_rng(77)
+    tts = [
+        simulated_to_timetree(
+            simulate_bd(2.5, 3.0, 0.5, 8, rng=rng), include_root_stem=True
+        )
+        for _ in range(6)
+    ]
+    members = []
+    for seed in range(3):
+        torch.manual_seed(200 + seed)
+        m = ConditionalTimingDecoder(
+            TimingDecoderConfig(
+                theta_dim=3,
+                timescale_index=1,
+                include_root_stem=True,
+                d_model=16,
+                d_cond=16,
+                num_heads=2,
+                num_encoder_layers=1,
+                num_decoder_layers=1,
+                num_mixtures=4,
+            )
+        )
+        with torch.no_grad():
+            for p in m.parameters():
+                p.add_(0.15 * torch.randn_like(p))
+        m.eval()
+        members.append(m)
+
+    ens = EnsembleTimingDecoder(members)
+    theta = torch.tensor([2.5, 3.0, 0.5], dtype=torch.float32)
+    scale = 2.75
+    scaled_tts = [
+        Timetree(
+            seq=tt.seq,
+            waiting_times=tt.waiting_times * scale,
+            root_stem=None if tt.root_stem is None else tt.root_stem * scale,
+        )
+        for tt in tts
+    ]
+    theta_scaled = torch.tensor([2.5, 3.0 * scale, 0.5], dtype=torch.float32)
+    with torch.no_grad():
+        lp_orig = ens.log_prob(tts, theta)
+        lp_scaled = ens.log_prob(scaled_tts, theta_scaled)
+        n_intervals = torch.tensor(
+            [
+                len(tt.waiting_times) + (1 if tt.root_stem is not None else 0)
+                for tt in tts
+            ],
+            dtype=lp_orig.dtype,
+        )
+        expected = lp_orig - n_intervals * math.log(scale)
+        assert torch.allclose(lp_scaled, expected, atol=1e-4, rtol=1e-4)
+
+        member_lps = torch.stack([m.log_prob(tts, theta) for m in members], dim=0)
+        assert float(-lp_orig.mean().item()) < float(-member_lps.mean().item())

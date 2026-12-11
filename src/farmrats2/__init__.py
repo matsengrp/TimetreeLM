@@ -3,6 +3,7 @@
 from farmrats2.conditional import (
     ConditionalFarmratsPointer,
     ConditionalPointerConfig,
+    EnsembleConditionalPointer,
 )
 from farmrats2.diagnostics import (
     DiagnosticGrids,
@@ -102,6 +103,7 @@ from farmrats2.timetree import (
 from farmrats2.timetree_model import (
     ConditionalTimetreeDataset,
     ConditionalTimingDecoder,
+    EnsembleTimingDecoder,
     NestedFisherDecomposition,
     ShapeFirstTimetreeModel,
     TimingDecoderConfig,
@@ -145,6 +147,8 @@ __all__ = [
     "ConditionalPointerConfig",
     "ConditionalTimetreeDataset",
     "ConditionalTimingDecoder",
+    "EnsembleConditionalPointer",
+    "EnsembleTimingDecoder",
     "DiagnosticGrids",
     "EventBatch",
     "EventDataset",

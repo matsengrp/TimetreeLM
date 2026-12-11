@@ -131,18 +131,25 @@ def benchmark_cell_reference(
     n_iters: int = 5,
 ) -> dict:
     """Measure reference cell-level lexicographic transformer where it fits in memory."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", SyntaxWarning)
-        from farmrats.factory import create_model
-        from farmrats.model_types import ModelType, Traversal
-    from farmrats2.shim import events_to_f_matrix
-
     seq_len_cell = (n_tips - 2) * (2 * n_tips - 1)
     if n_tips > 60:
         return {
             "n_tips": n_tips,
             "cell_seq_len": seq_len_cell,
-            "status": "skipped (O(n^4) attention exceeds 8GB VRAM)",
+            "status": "skipped (O(n^4) attention exceeds workstation GPU VRAM)",
+        }
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            from farmrats.factory import create_model
+            from farmrats.model_types import ModelType, Traversal
+        from farmrats2.shim import events_to_f_matrix
+    except ImportError:
+        return {
+            "n_tips": n_tips,
+            "cell_seq_len": seq_len_cell,
+            "status": "skipped (farmrats reference package not installed)",
         }
 
     model = create_model(
@@ -203,18 +210,27 @@ def main() -> None:
     parser.add_argument(
         "--device", default="cuda" if torch.cuda.is_available() else "cpu"
     )
+    parser.add_argument(
+        "--ns",
+        type=int,
+        nargs="+",
+        default=[10, 50, 200, 500],
+        help="Leaf counts to benchmark",
+    )
+    parser.add_argument("--d-model", type=int, default=64)
+    parser.add_argument("--num-layers", type=int, default=3)
+    parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--skip-cell", action="store_true")
     parser.add_argument("--out", type=Path, default=None)
     args = parser.parse_args()
 
     device = torch.device(args.device)
-    ns = [10, 50, 200, 500]
+    ns = list(args.ns)
 
+    gpu_name = torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu"
+    print(f"Device: {device} ({gpu_name})")
     print(
-        f"Device: {device}"
-        + (f" ({torch.cuda.get_device_name(device)})" if device.type == "cuda" else "")
-    )
-    print(
-        "\n=== FARMRATS-Pointer (heterochronous, d_model=64, 3 layers, 4 heads, batch=8) ==="
+        f"\n=== FARMRATS2 (heterochronous, d_model={args.d_model}, {args.num_layers} layers, 4 heads, batch={args.batch_size}) ==="
     )
     header = f"{'n':>5} {'L=2n-3':>7} {'Fwd(ms)':>9} {'Train(ms)':>10} {'Trees/s':>9} {'PeakMB':>9} {'Sample(ms/tree)':>16}"
     print(header)
@@ -222,7 +238,18 @@ def main() -> None:
 
     het_results = []
     for n in ns:
-        res = benchmark_pointer(n, isochronous=False, device=device)
+        n_iters = 5 if n >= 1000 else 10
+        sample_batch = 2 if n >= 1000 else 4
+        res = benchmark_pointer(
+            n,
+            isochronous=False,
+            device=device,
+            d_model=args.d_model,
+            num_layers=args.num_layers,
+            batch_size=args.batch_size,
+            n_iters=n_iters,
+            sample_batch=sample_batch,
+        )
         het_results.append(res)
         print(
             f"{res['n_tips']:>5} {res['seq_len']:>7} {res['fwd_ms']:>9.2f} "
@@ -230,35 +257,49 @@ def main() -> None:
             f"{res['peak_mem_mb']:>9.1f} {res['kv_sample_ms_per_tree']:>16.2f}"
         )
 
-    # Empirical scaling exponent between n=50 and n=500 for memory and train step
-    r50, r500 = het_results[1], het_results[3]
-    mem_exp = (
-        math.log(r500["peak_mem_mb"] / max(r50["peak_mem_mb"], 1e-6)) / math.log(10.0)
-        if r50["peak_mem_mb"] > 0
-        else float("nan")
-    )
-    time_exp = math.log(r500["train_step_ms"] / r50["train_step_ms"]) / math.log(10.0)
-    samp_exp = math.log(
-        r500["kv_sample_ms_per_tree"] / r50["kv_sample_ms_per_tree"]
-    ) / math.log(10.0)
-    print(
-        f"\nScaling exponents (n=50 -> 500): peak_mem ~ n^{mem_exp:.2f}, train_step ~ n^{time_exp:.2f}, kv_sample ~ n^{samp_exp:.2f}"
-    )
+    # Empirical scaling exponent between n=50 (or first >=50) and largest n
+    large_rows = [r for r in het_results if r["n_tips"] >= 50]
+    if len(large_rows) >= 2:
+        r_lo, r_hi = large_rows[0], large_rows[-1]
+        log_ratio = math.log(r_hi["n_tips"] / r_lo["n_tips"])
+        mem_exp = (
+            math.log(r_hi["peak_mem_mb"] / max(r_lo["peak_mem_mb"], 1e-6)) / log_ratio
+            if r_lo["peak_mem_mb"] > 0
+            else float("nan")
+        )
+        time_exp = math.log(r_hi["train_step_ms"] / r_lo["train_step_ms"]) / log_ratio
+        samp_exp = (
+            math.log(r_hi["kv_sample_ms_per_tree"] / r_lo["kv_sample_ms_per_tree"])
+            / log_ratio
+        )
+        print(
+            f"\nScaling exponents (n={r_lo['n_tips']} -> {r_hi['n_tips']}): "
+            f"peak_mem ~ n^{mem_exp:.2f}, train_step ~ n^{time_exp:.2f}, kv_sample ~ n^{samp_exp:.2f}"
+        )
 
-    print(
-        "\n=== Reference Cell-Level Lexicographic Transformer (d_model=32, 2 layers, batch=8) ==="
-    )
     cell_results = []
-    for n in ns:
-        res = benchmark_cell_reference(n, device=device)
-        cell_results.append(res)
-        print(" ", res)
+    if not args.skip_cell:
+        print(
+            "\n=== Reference Cell-Level Lexicographic Transformer (d_model=32, 2 layers, batch=8) ==="
+        )
+        for n in ns:
+            res = benchmark_cell_reference(n, device=device)
+            cell_results.append(res)
+            print(" ", res)
 
     if args.out is not None:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(
             json.dumps(
-                {"pointer_het": het_results, "cell_ref_het": cell_results}, indent=2
+                {
+                    "gpu_name": gpu_name,
+                    "d_model": args.d_model,
+                    "num_layers": args.num_layers,
+                    "batch_size": args.batch_size,
+                    "pointer_het": het_results,
+                    "cell_ref_het": cell_results,
+                },
+                indent=2,
             )
         )
 

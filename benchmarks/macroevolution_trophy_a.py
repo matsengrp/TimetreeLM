@@ -50,7 +50,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from benchmarks.phylodeep_track_a import regression_metrics
-from farmrats2.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from farmrats2.conditional import (
+    ConditionalFarmratsPointer,
+    ConditionalPointerConfig,
+    EnsembleConditionalPointer,
+)
 from farmrats2.events import neutral_joint_log_prob
 from farmrats2.macroevolution import (
     colless_index,
@@ -79,6 +83,7 @@ from farmrats2.timetree import (
 )
 from farmrats2.timetree_model import (
     ConditionalTimingDecoder,
+    EnsembleTimingDecoder,
     ShapeFirstTimetreeModel,
     TimingDecoderConfig,
     load_timing_checkpoint,
@@ -271,6 +276,12 @@ def get_or_simulate_datasets(
 # ======================================================================
 
 
+def _macro_ckpt_paths(ckpt_dir: Path, stem: str, n_ensemble: int) -> list[Path]:
+    if n_ensemble == 1:
+        return [ckpt_dir / f"{stem}.pt"]
+    return [ckpt_dir / f"{stem}_ens{k}.pt" for k in range(n_ensemble)]
+
+
 def get_or_train_macro_models(
     out_dir: Path,
     datasets: dict[str, dict[str, Any]],
@@ -278,20 +289,27 @@ def get_or_train_macro_models(
     shape_epochs: int,
     timing_epochs: int,
     batch_size: int,
+    timing_batch_size: int = 32,
     d_model: int,
+    num_layers: int = 3,
+    enc_layers: int = 2,
+    dec_layers: int = 2,
+    n_ensemble: int = 1,
     seed: int,
     device: torch.device,
 ) -> tuple[
-    dict[str, ConditionalFarmratsPointer | None],
-    dict[str, ConditionalTimingDecoder],
+    dict[str, ConditionalFarmratsPointer | EnsembleConditionalPointer | None],
+    dict[str, ConditionalTimingDecoder | EnsembleTimingDecoder],
     ConditionalFarmratsPointer,
     dict[str, Any],
 ]:
     ckpt_dir = out_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
-    shape_models: dict[str, ConditionalFarmratsPointer | None] = {}
-    timing_models: dict[str, ConditionalTimingDecoder] = {}
+    shape_models: dict[
+        str, ConditionalFarmratsPointer | EnsembleConditionalPointer | None
+    ] = {}
+    timing_models: dict[str, ConditionalTimingDecoder | EnsembleTimingDecoder] = {}
     meta: dict[str, Any] = {}
 
     for idx, m in enumerate(MACRO_MODELS):
@@ -304,115 +322,155 @@ def get_or_train_macro_models(
         if spec["exchangeable_shape"]:
             shape_models[m] = None
         else:
-            s_ckpt = ckpt_dir / f"{m}_iso_shape.pt"
-            if s_ckpt.exists():
-                print(f"[Shape] Loading {s_ckpt}")
-                sm, s_extra = load_conditional_checkpoint(s_ckpt, device=device)
+            s_paths = _macro_ckpt_paths(ckpt_dir, f"{m}_iso_shape", n_ensemble)
+            s_members: list[ConditionalFarmratsPointer] = []
+            s_metas: list[dict[str, Any]] = []
+            for ens_idx, s_ckpt in enumerate(s_paths):
+                if s_ckpt.exists():
+                    print(f"[Shape] Loading {s_ckpt}")
+                    sm, s_extra = load_conditional_checkpoint(s_ckpt, device=device)
+                else:
+                    cfg = ConditionalPointerConfig(
+                        theta_dim=spec["shape_dim"],
+                        isochronous=True,
+                        d_model=d_model,
+                        d_cond=d_model,
+                        num_heads=4,
+                        num_layers=num_layers,
+                        d_rel=32,
+                        dropout=0.05,
+                    )
+                    sm = ConditionalFarmratsPointer(cfg)
+                    print(
+                        f"[Train Shape] {m:10s} [ens {ens_idx + 1}/{n_ensemble}] "
+                        f"(iso, dim={spec['shape_dim']}, "
+                        f"params={sm.num_parameters():,}, epochs={shape_epochs})..."
+                    )
+                    res = train_conditional_pointer(
+                        sm,
+                        [t.seq for t in ds["train_tts"]],
+                        ds["train_thetas"][:, :-1],
+                        val_seqs=[t.seq for t in ds["val_tts"]],
+                        val_thetas=ds["val_thetas"][:, :-1],
+                        config=TrainConfig(
+                            epochs=shape_epochs,
+                            batch_size=batch_size,
+                            lr=1e-3,
+                            weight_decay=1e-4,
+                            grad_clip=0.5,
+                            scheduler="cosine",
+                            restore_best=True,
+                            seed=seed + 1000 * ens_idx + idx,
+                            device=str(device),
+                            amp=True,
+                            bucket_by_length=True,
+                        ),
+                    )
+                    s_extra = {
+                        "ens_idx": ens_idx,
+                        "best_val_nll": res.best_val_nll,
+                        "final_train_nll": res.train_nll_history[-1],
+                        "elapsed_seconds": res.elapsed_seconds,
+                    }
+                    save_conditional_checkpoint(s_ckpt, sm, extra=s_extra)
+                    print(
+                        f"  {m:10s} [ens {ens_idx + 1}/{n_ensemble}] shape done in {res.elapsed_seconds:.1f}s | "
+                        f"best val NLL={res.best_val_nll:.2f}"
+                    )
+                s_members.append(sm.eval())
+                s_metas.append(s_extra)
+            shape_models[m] = (
+                s_members[0]
+                if n_ensemble == 1
+                else EnsembleConditionalPointer(s_members).eval()
+            )
+            meta[m]["shape"] = (
+                s_metas[0]
+                if n_ensemble == 1
+                else {
+                    "n_ensemble": n_ensemble,
+                    "members": s_metas,
+                    "mean_best_val_nll": float(
+                        np.mean([mm["best_val_nll"] for mm in s_metas])
+                    ),
+                }
+            )
+
+        # 2. Timing decoder (all 4 models, exact dimensional equivariance via timescale_index).
+        t_paths = _macro_ckpt_paths(ckpt_dir, f"{m}_iso_timing", n_ensemble)
+        t_members: list[ConditionalTimingDecoder] = []
+        t_metas: list[dict[str, Any]] = []
+        for ens_idx, t_ckpt in enumerate(t_paths):
+            if t_ckpt.exists():
+                print(f"[Timing] Loading {t_ckpt}")
+                tm, t_extra = load_timing_checkpoint(t_ckpt, device=device)
             else:
-                cfg = ConditionalPointerConfig(
-                    theta_dim=spec["shape_dim"],
-                    isochronous=True,
+                tcfg_m = TimingDecoderConfig(
+                    theta_dim=spec["theta_dim"],
+                    timescale_index=spec["timescale_index"],
+                    include_root_stem=False,
                     d_model=d_model,
                     d_cond=d_model,
                     num_heads=4,
-                    num_layers=3,
-                    d_rel=32,
+                    num_encoder_layers=enc_layers,
+                    num_decoder_layers=dec_layers,
+                    num_mixtures=8,
                     dropout=0.05,
                 )
-                sm = ConditionalFarmratsPointer(cfg)
+                tm = ConditionalTimingDecoder(tcfg_m)
                 print(
-                    f"[Train Shape] {m:10s} (iso, dim={spec['shape_dim']}, "
-                    f"params={sm.num_parameters():,}, epochs={shape_epochs})..."
+                    f"[Train Timing] {m:10s} [ens {ens_idx + 1}/{n_ensemble}] "
+                    f"(iso, dim={spec['theta_dim']}, "
+                    f"params={tm.num_parameters():,}, epochs={timing_epochs})..."
                 )
-                res = train_conditional_pointer(
-                    sm,
-                    [t.seq for t in ds["train_tts"]],
-                    ds["train_thetas"][:, :-1],
-                    val_seqs=[t.seq for t in ds["val_tts"]],
-                    val_thetas=ds["val_thetas"][:, :-1],
+                res_t = train_timing_decoder(
+                    tm,
+                    ds["train_tts"],
+                    ds["train_thetas"],
+                    val_timetrees=ds["val_tts"],
+                    val_thetas=ds["val_thetas"],
                     config=TrainConfig(
-                        epochs=shape_epochs,
-                        batch_size=batch_size,
-                        lr=1e-3,
+                        epochs=timing_epochs,
+                        batch_size=timing_batch_size,
+                        lr=2e-3,
                         weight_decay=1e-4,
-                        grad_clip=0.5,
+                        grad_clip=1.0,
                         scheduler="cosine",
                         restore_best=True,
-                        seed=seed + idx,
+                        seed=seed + 1000 * ens_idx + 50 + idx,
                         device=str(device),
                         amp=True,
                         bucket_by_length=True,
                     ),
+                    loss_mode="per_event",
                 )
-                s_extra = {
-                    "best_val_nll": res.best_val_nll,
-                    "final_train_nll": res.train_nll_history[-1],
-                    "elapsed_seconds": res.elapsed_seconds,
+                t_extra = {
+                    "ens_idx": ens_idx,
+                    "best_val_nll": res_t.best_val_nll,
+                    "final_train_nll": res_t.train_nll_history[-1],
+                    "elapsed_seconds": res_t.elapsed_seconds,
                 }
-                save_conditional_checkpoint(s_ckpt, sm, extra=s_extra)
+                save_timing_checkpoint(t_ckpt, tm, extra=t_extra)
                 print(
-                    f"  {m:10s} shape done in {res.elapsed_seconds:.1f}s | "
-                    f"best val NLL={res.best_val_nll:.2f}"
+                    f"  {m:10s} [ens {ens_idx + 1}/{n_ensemble}] timing done in {res_t.elapsed_seconds:.1f}s | "
+                    f"best val NLL={res_t.best_val_nll:.2f}"
                 )
-            shape_models[m] = sm.eval()
-            meta[m]["shape"] = s_extra
-
-        # 2. Timing decoder (all 4 models, exact dimensional equivariance via timescale_index).
-        t_ckpt = ckpt_dir / f"{m}_iso_timing.pt"
-        if t_ckpt.exists():
-            print(f"[Timing] Loading {t_ckpt}")
-            tm, t_extra = load_timing_checkpoint(t_ckpt, device=device)
-        else:
-            tcfg_m = TimingDecoderConfig(
-                theta_dim=spec["theta_dim"],
-                timescale_index=spec["timescale_index"],
-                include_root_stem=False,
-                d_model=d_model,
-                d_cond=d_model,
-                num_heads=4,
-                num_encoder_layers=2,
-                num_decoder_layers=2,
-                num_mixtures=8,
-                dropout=0.05,
-            )
-            tm = ConditionalTimingDecoder(tcfg_m)
-            print(
-                f"[Train Timing] {m:10s} (iso, dim={spec['theta_dim']}, "
-                f"params={tm.num_parameters():,}, epochs={timing_epochs})..."
-            )
-            res_t = train_timing_decoder(
-                tm,
-                ds["train_tts"],
-                ds["train_thetas"],
-                val_timetrees=ds["val_tts"],
-                val_thetas=ds["val_thetas"],
-                config=TrainConfig(
-                    epochs=timing_epochs,
-                    batch_size=32,
-                    lr=2e-3,
-                    weight_decay=1e-4,
-                    grad_clip=1.0,
-                    scheduler="cosine",
-                    restore_best=True,
-                    seed=seed + 50 + idx,
-                    device=str(device),
-                    amp=True,
-                    bucket_by_length=True,
+            t_members.append(tm.eval())
+            t_metas.append(t_extra)
+        timing_models[m] = (
+            t_members[0] if n_ensemble == 1 else EnsembleTimingDecoder(t_members).eval()
+        )
+        meta[m]["timing"] = (
+            t_metas[0]
+            if n_ensemble == 1
+            else {
+                "n_ensemble": n_ensemble,
+                "members": t_metas,
+                "mean_best_val_nll": float(
+                    np.mean([mm["best_val_nll"] for mm in t_metas])
                 ),
-                loss_mode="per_event",
-            )
-            t_extra = {
-                "best_val_nll": res_t.best_val_nll,
-                "final_train_nll": res_t.train_nll_history[-1],
-                "elapsed_seconds": res_t.elapsed_seconds,
             }
-            save_timing_checkpoint(t_ckpt, tm, extra=t_extra)
-            print(
-                f"  {m:10s} timing done in {res_t.elapsed_seconds:.1f}s | "
-                f"best val NLL={res_t.best_val_nll:.2f}"
-            )
-        timing_models[m] = tm.eval()
-        meta[m]["timing"] = t_extra
+        )
 
     # 3. Gate G1 Control: train a ConditionalFarmratsPointer on CRBD to verify KL(CRBD || Yule) ~= 0!
     ctrl_ckpt = ckpt_dir / "CRBD_shape_control.pt"
@@ -1491,7 +1549,12 @@ def main() -> None:
     parser.add_argument("--shape-epochs", type=int, default=15)
     parser.add_argument("--timing-epochs", type=int, default=15)
     parser.add_argument("--batch-size", type=int, default=16)
+    parser.add_argument("--timing-batch-size", type=int, default=32)
     parser.add_argument("--d-model", type=int, default=64)
+    parser.add_argument("--num-layers", type=int, default=3)
+    parser.add_argument("--enc-layers", type=int, default=2)
+    parser.add_argument("--dec-layers", type=int, default=2)
+    parser.add_argument("--n-ensemble", type=int, default=1)
     parser.add_argument("--n-workers", type=int, default=min(8, os.cpu_count() or 4))
     parser.add_argument("--seed", type=int, default=2028)
     parser.add_argument("--simulate-only", action="store_true")
@@ -1522,7 +1585,12 @@ def main() -> None:
             shape_epochs=args.shape_epochs,
             timing_epochs=args.timing_epochs,
             batch_size=args.batch_size,
+            timing_batch_size=args.timing_batch_size,
             d_model=args.d_model,
+            num_layers=args.num_layers,
+            enc_layers=args.enc_layers,
+            dec_layers=args.dec_layers,
+            n_ensemble=args.n_ensemble,
             seed=args.seed,
             device=device,
         )

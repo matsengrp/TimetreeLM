@@ -845,3 +845,161 @@ class ConditionalFarmratsPointer(nn.Module):
             )
         ]
         return sequences, total_lp
+
+
+class EnsembleConditionalPointer(nn.Module):
+    """Per-step mixture ensemble of ConditionalFarmratsPointer models.
+
+    Defines a strictly normalized autoregressive distribution over ranked tree shapes:
+        q_ens(a_i | s_{<i}, theta) = (1 / M) sum_r q_{phi_r}(a_i | s_{<i}, theta),
+        r_ens(e_i | s_{<i}, a_i, theta) = (1 / M) sum_r r_{phi_r}(e_i | s_{<i}, a_i, theta).
+    By convexity of -log, per-step mixing strictly lowers expected NLL at every step
+    relative to the average individual member while preserving exact normalization.
+    """
+
+    def __init__(self, members: list[ConditionalFarmratsPointer]) -> None:
+        super().__init__()
+        if len(members) == 0:
+            raise ValueError("EnsembleConditionalPointer requires at least one member")
+        ref = members[0].config
+        for m in members[1:]:
+            if m.config.isochronous != ref.isochronous:
+                raise ValueError("All ensemble members must share isochronous flag")
+            if m.config.theta_dim != ref.theta_dim:
+                raise ValueError("All ensemble members must share theta_dim")
+        self.members = nn.ModuleList(members)
+        self.config = ref
+        self.isochronous = ref.isochronous
+
+    def current_device(self) -> torch.device:
+        return self.members[0].current_device()
+
+    def current_dtype(self) -> torch.dtype:
+        return self.members[0].current_dtype()
+
+    def num_parameters(self) -> int:
+        return sum(m.num_parameters() for m in self.members)
+
+    def forward_distributions(
+        self,
+        batch: EventBatch,
+        theta: torch.Tensor,
+        model_id: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """Return exact per-step mixture (ptr_log_probs, diag_logits) in float32+."""
+        n_m = len(self.members)
+        if n_m == 1:
+            return self.members[0].forward_distributions(
+                batch, theta, model_id=model_id
+            )
+
+        log_m = math.log(n_m)
+        ptr_lps: list[torch.Tensor] = []
+        diag_lm: list[torch.Tensor] = []
+        diag_lp: list[torch.Tensor] = []
+
+        active = batch.open_before > 0
+        for member in self.members:
+            p_logits, d_logits = member.forward_distributions(
+                batch, theta, model_id=model_id
+            )
+            out_dtype = (
+                torch.float32
+                if p_logits.dtype in (torch.bfloat16, torch.float16)
+                else p_logits.dtype
+            )
+            p_logits = p_logits.to(dtype=out_dtype)
+            safe_logits = torch.where(
+                batch.step_mask.unsqueeze(-1), p_logits, torch.zeros_like(p_logits)
+            )
+            lp = F.log_softmax(safe_logits, dim=-1)
+            lp = lp.masked_fill(~active, float("-inf"))
+            ptr_lps.append(lp)
+
+            if not self.isochronous:
+                assert d_logits is not None
+                dl = d_logits.to(dtype=out_dtype)
+                diag_lm.append(-F.softplus(-dl))
+                diag_lp.append(-F.softplus(dl))
+
+        ens_ptr_lp = torch.logsumexp(torch.stack(ptr_lps, dim=0), dim=0) - log_m
+        ens_ptr_lp = ens_ptr_lp.masked_fill(~active, float("-inf"))
+
+        ens_diag_logits: torch.Tensor | None = None
+        if not self.isochronous:
+            log_r_minus = torch.logsumexp(torch.stack(diag_lm, dim=0), dim=0) - log_m
+            log_r_plus = torch.logsumexp(torch.stack(diag_lp, dim=0), dim=0) - log_m
+            ens_diag_logits = log_r_minus - log_r_plus
+
+        return ens_ptr_lp, ens_diag_logits
+
+    def forward(
+        self,
+        batch: EventBatch,
+        theta: torch.Tensor,
+        model_id: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Return per-tree mixture log-likelihood log P_ens(s | n, M, theta)."""
+        if batch.max_len == 0:
+            return batch.tokens.new_zeros(
+                (batch.batch_size,), dtype=self.current_dtype()
+            )
+
+        ptr_logits, diag_logits = self.forward_distributions(
+            batch, theta, model_id=model_id
+        )
+        out_dtype = (
+            torch.float32
+            if ptr_logits.dtype in (torch.bfloat16, torch.float16)
+            else ptr_logits.dtype
+        )
+        ptr_logits = ptr_logits.to(dtype=out_dtype)
+        safe_logits = torch.where(
+            batch.step_mask.unsqueeze(-1), ptr_logits, torch.zeros_like(ptr_logits)
+        )
+        ptr_log_probs = F.log_softmax(safe_logits, dim=-1)
+        chosen_ptr_lp = torch.gather(
+            ptr_log_probs, dim=-1, index=batch.target_parents.unsqueeze(-1)
+        ).squeeze(-1)
+        chosen_ptr_lp = torch.where(
+            batch.step_mask, chosen_ptr_lp, torch.zeros_like(chosen_ptr_lp)
+        )
+        total_lp = chosen_ptr_lp.sum(dim=-1)
+
+        if not self.isochronous:
+            assert diag_logits is not None
+            diag_logits = diag_logits.to(dtype=out_dtype)
+            log_r_minus = -F.softplus(-diag_logits)
+            log_r_plus = -F.softplus(diag_logits)
+            chosen_diag_lp = torch.where(
+                batch.target_events == -1, log_r_minus, log_r_plus
+            )
+            chosen_diag_lp = torch.where(
+                batch.diag_nontrivial,
+                chosen_diag_lp,
+                torch.zeros_like(chosen_diag_lp),
+            )
+            total_lp = total_lp + chosen_diag_lp.sum(dim=-1)
+
+        return total_lp
+
+    def log_prob(
+        self,
+        sequences: EventSequence | list[EventSequence],
+        theta: torch.Tensor,
+        model_id: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        seqs = [sequences] if isinstance(sequences, EventSequence) else sequences
+        device = self.current_device()
+        dtype = self.current_dtype()
+        batch = collate_events(seqs, depth_norm=self.config.depth_norm, dtype=dtype).to(
+            device
+        )
+        th_t = theta.to(device=device, dtype=dtype)
+        if th_t.ndim == 1:
+            th_t = th_t.unsqueeze(0).expand(batch.batch_size, -1)
+        if model_id is not None:
+            model_id = model_id.to(device=device)
+            if model_id.ndim == 0:
+                model_id = model_id.expand(batch.batch_size)
+        return self.forward(batch, th_t, model_id=model_id)

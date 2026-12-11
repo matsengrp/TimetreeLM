@@ -38,7 +38,11 @@ from benchmarks.phylodeep_bridge import (
     load_supp_table5_model_selection,
     run_live_phylodeep_batch,
 )
-from farmrats2.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from farmrats2.conditional import (
+    ConditionalFarmratsPointer,
+    ConditionalPointerConfig,
+    EnsembleConditionalPointer,
+)
 from farmrats2.events import EventSequence
 from farmrats2.phylodynamics import (
     PHYLODEEP_FRACTION_SS_BOUNDS,
@@ -303,6 +307,12 @@ def confusion_and_accuracy(y_true: list[str], y_pred: list[str]) -> dict[str, An
 # ======================================================================
 
 
+def _shape_ckpt_paths(ckpt_dir: Path, model_name: str, n_ensemble: int) -> list[Path]:
+    if n_ensemble == 1:
+        return [ckpt_dir / f"{model_name}_shape.pt"]
+    return [ckpt_dir / f"{model_name}_shape_ens{k}.pt" for k in range(n_ensemble)]
+
+
 def get_or_train_models(
     out_dir: Path,
     *,
@@ -312,18 +322,25 @@ def get_or_train_models(
     batch_size: int,
     d_model: int,
     num_layers: int,
+    n_ensemble: int = 1,
     n_workers: int,
     seed: int,
     device: torch.device,
-) -> tuple[dict[str, ConditionalFarmratsPointer], dict[str, Any]]:
+) -> tuple[
+    dict[str, ConditionalFarmratsPointer | EnsembleConditionalPointer], dict[str, Any]
+]:
     ckpt_dir = out_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     data_cache = out_dir / f"train_data_{n_train}_{n_val}_s{seed}.pkl"
 
-    models: dict[str, ConditionalFarmratsPointer] = {}
+    models: dict[str, ConditionalFarmratsPointer | EnsembleConditionalPointer] = {}
     train_meta: dict[str, Any] = {}
 
-    need_train = [m for m in MODEL_NAMES if not (ckpt_dir / f"{m}_shape.pt").exists()]
+    need_train = [
+        m
+        for m in MODEL_NAMES
+        if any(not p.exists() for p in _shape_ckpt_paths(ckpt_dir, m, n_ensemble))
+    ]
     datasets: dict[str, Any] = {}
     if need_train:
         if data_cache.exists():
@@ -351,69 +368,88 @@ def get_or_train_models(
             )
 
     for idx, m in enumerate(MODEL_NAMES):
-        ckpt_path = ckpt_dir / f"{m}_shape.pt"
-        if ckpt_path.exists():
-            print(f"[Model] Loading existing checkpoint {ckpt_path}")
-            model, extra = load_conditional_checkpoint(ckpt_path, device=device)
-            models[m] = model
-            train_meta[m] = extra
-            continue
-
         spec = MODEL_SPECS[m]
-        cfg = ConditionalPointerConfig(
-            theta_dim=spec["theta_dim"],
-            isochronous=False,
-            d_model=d_model,
-            d_cond=d_model,
-            num_heads=4,
-            num_layers=num_layers,
-            d_rel=32,
-            dropout=0.05,
-        )
-        model = ConditionalFarmratsPointer(cfg)
-        print(
-            f"[Train] {m:4s} (theta_dim={spec['theta_dim']}, params={model.num_parameters():,}, "
-            f"epochs={epochs}, batch={batch_size}, bf16=True, bucketed=True)..."
-        )
-        tcfg = TrainConfig(
-            epochs=epochs,
-            batch_size=batch_size,
-            lr=1e-3,
-            weight_decay=1e-4,
-            grad_clip=0.5,
-            scheduler="cosine",
-            restore_best=True,
-            seed=seed + idx,
-            device=str(device),
-            amp=True,
-            bucket_by_length=True,
-        )
-        ds = datasets[m]
-        res = train_conditional_pointer(
-            model,
-            ds["train_seqs"],
-            ds["train_thetas"],
-            val_seqs=ds["val_seqs"],
-            val_thetas=ds["val_thetas"],
-            config=tcfg,
-        )
-        extra = {
-            "n_train": n_train,
-            "n_val": n_val,
-            "epochs": epochs,
-            "best_val_nll": res.best_val_nll,
-            "final_train_nll": res.train_nll_history[-1],
-            "elapsed_seconds": res.elapsed_seconds,
-            "train_nll_history": res.train_nll_history,
-            "val_nll_history": res.val_nll_history,
-        }
-        save_conditional_checkpoint(ckpt_path, model, extra=extra)
-        models[m] = model.eval()
-        train_meta[m] = extra
-        print(
-            f"  {m:4s} done in {res.elapsed_seconds:.1f}s | "
-            f"train NLL={res.train_nll_history[-1]:.3f} | best val NLL={res.best_val_nll:.3f}"
-        )
+        ckpt_paths = _shape_ckpt_paths(ckpt_dir, m, n_ensemble)
+        members: list[ConditionalFarmratsPointer] = []
+        member_metas: list[dict[str, Any]] = []
+
+        for ens_idx, ckpt_path in enumerate(ckpt_paths):
+            if ckpt_path.exists():
+                print(f"[Model] Loading existing checkpoint {ckpt_path}")
+                model, extra = load_conditional_checkpoint(ckpt_path, device=device)
+                members.append(model.eval())
+                member_metas.append(extra)
+                continue
+
+            cfg = ConditionalPointerConfig(
+                theta_dim=spec["theta_dim"],
+                isochronous=False,
+                d_model=d_model,
+                d_cond=d_model,
+                num_heads=4,
+                num_layers=num_layers,
+                d_rel=32,
+                dropout=0.05,
+            )
+            model = ConditionalFarmratsPointer(cfg)
+            print(
+                f"[Train] {m:4s} [ens {ens_idx + 1}/{n_ensemble}] "
+                f"(theta_dim={spec['theta_dim']}, params={model.num_parameters():,}, "
+                f"epochs={epochs}, batch={batch_size}, bf16=True, bucketed=True)..."
+            )
+            tcfg = TrainConfig(
+                epochs=epochs,
+                batch_size=batch_size,
+                lr=1e-3,
+                weight_decay=1e-4,
+                grad_clip=0.5,
+                scheduler="cosine",
+                restore_best=True,
+                seed=seed + 1000 * ens_idx + idx,
+                device=str(device),
+                amp=True,
+                bucket_by_length=True,
+            )
+            ds = datasets[m]
+            res = train_conditional_pointer(
+                model,
+                ds["train_seqs"],
+                ds["train_thetas"],
+                val_seqs=ds["val_seqs"],
+                val_thetas=ds["val_thetas"],
+                config=tcfg,
+            )
+            extra = {
+                "n_train": n_train,
+                "n_val": n_val,
+                "epochs": epochs,
+                "ens_idx": ens_idx,
+                "best_val_nll": res.best_val_nll,
+                "final_train_nll": res.train_nll_history[-1],
+                "elapsed_seconds": res.elapsed_seconds,
+                "train_nll_history": res.train_nll_history,
+                "val_nll_history": res.val_nll_history,
+            }
+            save_conditional_checkpoint(ckpt_path, model, extra=extra)
+            members.append(model.eval())
+            member_metas.append(extra)
+            print(
+                f"  {m:4s} [ens {ens_idx + 1}/{n_ensemble}] done in {res.elapsed_seconds:.1f}s | "
+                f"train NLL={res.train_nll_history[-1]:.3f} | best val NLL={res.best_val_nll:.3f}"
+            )
+
+        if n_ensemble == 1:
+            models[m] = members[0]
+            train_meta[m] = member_metas[0]
+        else:
+            models[m] = EnsembleConditionalPointer(members).eval()
+            train_meta[m] = {
+                "n_ensemble": n_ensemble,
+                "members": member_metas,
+                "mean_best_val_nll": float(
+                    np.mean([mm["best_val_nll"] for mm in member_metas])
+                ),
+            }
 
     return models, train_meta
 
@@ -644,9 +680,10 @@ def run_experiment_a1_fig3(
 
 
 def run_experiment_a2_clock_warp(
-    models: dict[str, ConditionalFarmratsPointer],
+    models: dict[str, ConditionalFarmratsPointer | EnsembleConditionalPointer],
     *,
     n_per_model: int = 50,
+    cached_warp_baselines: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     print(
         f"\n=== Experiment A2: Global Monotone Clock-Warp Stress Test ({n_per_model}/model) ==="
@@ -730,8 +767,8 @@ def run_experiment_a2_clock_warp(
             np.asarray(true_bdss_f), ref_shape_post["BDSS"]["mean"][bdss_sl, 2]
         )["mre"]
 
-        # Run LIVE PhyloDeep CNN-CBLV & FFNN-SS on the warped Newicks!
-        live = run_live_phylodeep_batch(warped_nwks, sp_arr)
+        # Reuse cached deterministic PhyloDeep CNN/FFNN warp metrics if provided,
+        # otherwise invoke live PhyloDeep in its isolated venv.
         entry: dict[str, Any] = {
             "max_shape_log_ev_diff": max_ev_diff,
             "FARMRATS_SBI_shape": {
@@ -741,43 +778,63 @@ def run_experiment_a2_clock_warp(
                 "bdss_f_mre": shape_f_mre,
             },
         }
-        for rep, label in (("CNN_FULL_TREE", "CNN_CBLV"), ("FFNN_SUMSTATS", "FFNN_SS")):
-            probs = np.asarray(live["model_selection"][rep]["probs"], dtype=np.float64)
-            p_lbl = [["BDEI", "BD", "BDSS"][int(i)] for i in probs.argmax(axis=1)]
-            m_acc = confusion_and_accuracy(true_labels, p_lbl)["accuracy"]
-            p_r0 = np.concatenate(
-                [
-                    np.array(
-                        [r["R_naught"] for r in live["params"][rep]["BD"][:n_per_model]]
-                    ),
-                    np.array(
-                        [
-                            r["R_naught"]
-                            for r in live["params"][rep]["BDEI"][
-                                n_per_model : 2 * n_per_model
+        if cached_warp_baselines is not None and wname in cached_warp_baselines:
+            entry["CNN_CBLV"] = cached_warp_baselines[wname]["CNN_CBLV"]
+            entry["FFNN_SS"] = cached_warp_baselines[wname]["FFNN_SS"]
+        else:
+            live = run_live_phylodeep_batch(warped_nwks, sp_arr)
+            for rep, label in (
+                ("CNN_FULL_TREE", "CNN_CBLV"),
+                ("FFNN_SUMSTATS", "FFNN_SS"),
+            ):
+                probs = np.asarray(
+                    live["model_selection"][rep]["probs"], dtype=np.float64
+                )
+                p_lbl = [["BDEI", "BD", "BDSS"][int(i)] for i in probs.argmax(axis=1)]
+                m_acc = confusion_and_accuracy(true_labels, p_lbl)["accuracy"]
+                p_r0 = np.concatenate(
+                    [
+                        np.array(
+                            [
+                                r["R_naught"]
+                                for r in live["params"][rep]["BD"][:n_per_model]
                             ]
-                        ]
-                    ),
-                    np.array(
-                        [r["R_naught"] for r in live["params"][rep]["BDSS"][bdss_sl]]
-                    ),
-                ]
-            )
-            p_x = np.array(
-                [r["X_transmission"] for r in live["params"][rep]["BDSS"][bdss_sl]]
-            )
-            p_f = np.array(
-                [
-                    r["Superspreading_individuals_fraction"]
-                    for r in live["params"][rep]["BDSS"][bdss_sl]
-                ]
-            )
-            entry[label] = {
-                "model_acc": m_acc,
-                "r0_mre": regression_metrics(r0_arr, p_r0)["mre"],
-                "bdss_x_mre": regression_metrics(np.asarray(true_bdss_x), p_x)["mre"],
-                "bdss_f_mre": regression_metrics(np.asarray(true_bdss_f), p_f)["mre"],
-            }
+                        ),
+                        np.array(
+                            [
+                                r["R_naught"]
+                                for r in live["params"][rep]["BDEI"][
+                                    n_per_model : 2 * n_per_model
+                                ]
+                            ]
+                        ),
+                        np.array(
+                            [
+                                r["R_naught"]
+                                for r in live["params"][rep]["BDSS"][bdss_sl]
+                            ]
+                        ),
+                    ]
+                )
+                p_x = np.array(
+                    [r["X_transmission"] for r in live["params"][rep]["BDSS"][bdss_sl]]
+                )
+                p_f = np.array(
+                    [
+                        r["Superspreading_individuals_fraction"]
+                        for r in live["params"][rep]["BDSS"][bdss_sl]
+                    ]
+                )
+                entry[label] = {
+                    "model_acc": m_acc,
+                    "r0_mre": regression_metrics(r0_arr, p_r0)["mre"],
+                    "bdss_x_mre": regression_metrics(np.asarray(true_bdss_x), p_x)[
+                        "mre"
+                    ],
+                    "bdss_f_mre": regression_metrics(np.asarray(true_bdss_f), p_f)[
+                        "mre"
+                    ],
+                }
         results[wname] = entry
         print(
             f"  [{wname:12s}] Model Acc: "
@@ -1261,9 +1318,11 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=16)
     parser.add_argument("--d-model", type=int, default=64)
     parser.add_argument("--num-layers", type=int, default=3)
+    parser.add_argument("--n-ensemble", type=int, default=1)
     parser.add_argument("--n-workers", type=int, default=min(8, os.cpu_count() or 4))
     parser.add_argument("--warp-per-model", type=int, default=50)
     parser.add_argument("--multi-k-groups", type=int, default=20)
+    parser.add_argument("--baseline-summary", type=str, default=None)
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
 
@@ -1281,13 +1340,24 @@ def main() -> None:
         batch_size=args.batch_size,
         d_model=args.d_model,
         num_layers=args.num_layers,
+        n_ensemble=args.n_ensemble,
         n_workers=args.n_workers,
         seed=args.seed,
         device=device,
     )
 
+    cached_warp = None
+    if args.baseline_summary is not None and Path(args.baseline_summary).exists():
+        cached_warp = json.loads(Path(args.baseline_summary).read_text()).get(
+            "A2_clock_warp"
+        )
+
     a1_res, a1_plot_cache = run_experiment_a1_fig3(models)
-    a2_res = run_experiment_a2_clock_warp(models, n_per_model=args.warp_per_model)
+    a2_res = run_experiment_a2_clock_warp(
+        models,
+        n_per_model=args.warp_per_model,
+        cached_warp_baselines=cached_warp,
+    )
     a3_res = run_experiment_a3_multi_k(
         models,
         out_dir,
