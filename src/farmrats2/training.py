@@ -30,6 +30,8 @@ class TrainConfig:
     restore_best: bool = True
     seed: int | None = None
     device: str | None = None
+    amp: bool = False
+    bucket_by_length: bool = False
 
 
 @dataclass

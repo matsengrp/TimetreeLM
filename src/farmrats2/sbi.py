@@ -11,15 +11,18 @@ Implements Step 1-2 inference and Stage 0 diagnostics from sbi_direction.tex:
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from pathlib import Path
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader, Dataset
+from scipy.stats import qmc
+from torch.utils.data import DataLoader, Dataset, Sampler
 
-from farmrats2.conditional import ConditionalFarmratsPointer
+from farmrats2.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
 from farmrats2.events import EventSequence
 from farmrats2.tokenizer import (
     DepthNorm,
@@ -68,6 +71,36 @@ class ConditionalEventDataset(Dataset[tuple[TokenizedEventExample, np.ndarray, i
         return self.examples[idx], self.thetas[idx], int(self.model_ids[idx])
 
 
+class LengthBucketBatchSampler(Sampler[list[int]]):
+    """Group examples of similar sequence length into mini-batches to minimize padding."""
+
+    def __init__(
+        self,
+        lengths: list[int],
+        batch_size: int,
+        *,
+        seed: int | None = None,
+    ) -> None:
+        self.lengths = lengths
+        self.batch_size = batch_size
+        self._rng = np.random.default_rng(seed)
+
+    def __iter__(self):
+        # Small random jitter around true lengths so batch compositions vary across epochs.
+        jitter = self._rng.uniform(-16.0, 16.0, size=len(self.lengths))
+        order = np.argsort(np.asarray(self.lengths, dtype=np.float64) + jitter)
+        batches = [
+            order[i : i + self.batch_size].tolist()
+            for i in range(0, len(order), self.batch_size)
+        ]
+        perm = self._rng.permutation(len(batches))
+        for idx in perm:
+            yield batches[int(idx)]
+
+    def __len__(self) -> int:
+        return (len(self.lengths) + self.batch_size - 1) // self.batch_size
+
+
 def collate_conditional_events(
     items: list[tuple[TokenizedEventExample, np.ndarray, int]],
 ) -> tuple[EventBatch, torch.Tensor, torch.Tensor]:
@@ -84,6 +117,7 @@ def evaluate_conditional_nll(
     *,
     batch_size: int = 256,
     device: str | torch.device | None = None,
+    amp: bool = False,
 ) -> float:
     dev = model.current_device() if device is None else torch.device(device)
     if model.current_device() != dev:
@@ -96,13 +130,21 @@ def evaluate_conditional_nll(
         shuffle=False,
         collate_fn=collate_conditional_events,
     )
+    use_amp = amp and dev.type == "cuda"
+    ctx = (
+        torch.amp.autocast("cuda", dtype=torch.bfloat16)
+        if use_amp
+        else contextlib.nullcontext()
+    )
     total_nll = 0.0
     total_count = 0
     for batch, theta, mid in loader:
         batch = batch.to(dev)
         theta = theta.to(dev)
         mid = mid.to(dev) if model.config.num_models > 1 else None
-        total_nll += float((-model(batch, theta, model_id=mid)).sum().item())
+        with ctx:
+            nll_sum = (-model(batch, theta, model_id=mid)).float().sum().item()
+        total_nll += float(nll_sum)
         total_count += batch.batch_size
     if was_training:
         model.train()
@@ -148,13 +190,22 @@ def train_conditional_pointer(
     if cfg.seed is not None:
         gen.manual_seed(cfg.seed)
 
-    loader = DataLoader(
-        train_ds,
-        batch_size=cfg.batch_size,
-        shuffle=True,
-        collate_fn=collate_conditional_events,
-        generator=gen,
-    )
+    if cfg.bucket_by_length:
+        lengths = [len(ex.parents) for ex in train_ds.examples]
+        batch_sampler = LengthBucketBatchSampler(lengths, cfg.batch_size, seed=cfg.seed)
+        loader = DataLoader(
+            train_ds,
+            batch_sampler=batch_sampler,
+            collate_fn=collate_conditional_events,
+        )
+    else:
+        loader = DataLoader(
+            train_ds,
+            batch_size=cfg.batch_size,
+            shuffle=True,
+            collate_fn=collate_conditional_events,
+            generator=gen,
+        )
 
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay
@@ -170,6 +221,7 @@ def train_conditional_pointer(
     best_val: float | None = None
     best_state: dict[str, torch.Tensor] | None = None
 
+    use_amp = cfg.amp and dev.type == "cuda"
     t0 = time.perf_counter()
     for _ in range(cfg.epochs):
         model.train()
@@ -180,7 +232,13 @@ def train_conditional_pointer(
             theta = theta.to(dev)
             mid_in = mid.to(dev) if model.config.num_models > 1 else None
             optimizer.zero_grad(set_to_none=True)
-            loss = -model(batch, theta, model_id=mid_in).mean()
+            ctx = (
+                torch.amp.autocast("cuda", dtype=torch.bfloat16)
+                if use_amp
+                else contextlib.nullcontext()
+            )
+            with ctx:
+                loss = -model(batch, theta, model_id=mid_in).float().mean()
             loss.backward()
             if cfg.grad_clip > 0:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
@@ -193,7 +251,11 @@ def train_conditional_pointer(
 
         if val_ds is not None:
             val_nll = evaluate_conditional_nll(
-                model, val_ds, batch_size=max(256, cfg.batch_size), device=dev
+                model,
+                val_ds,
+                batch_size=max(64, cfg.batch_size),
+                device=dev,
+                amp=cfg.amp,
             )
             val_hist.append(val_nll)
             if best_val is None or val_nll < best_val:
@@ -424,4 +486,332 @@ def bartlett_score_check(
         score_z=score_z,
         score_cov=score_cov,
         neg_hessian_mean=neg_hess_mean,
+    )
+
+
+def save_conditional_checkpoint(
+    path: str | Path,
+    model: ConditionalFarmratsPointer,
+    extra: dict[str, object] | None = None,
+) -> None:
+    """Save a ConditionalFarmratsPointer checkpoint with config and normalization buffers."""
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, object] = {
+        "config": asdict(model.config),
+        "state_dict": model.state_dict(),
+    }
+    if extra is not None:
+        payload["extra"] = extra
+    torch.save(payload, p)
+
+
+def load_conditional_checkpoint(
+    path: str | Path,
+    *,
+    device: str | torch.device | None = None,
+) -> tuple[ConditionalFarmratsPointer, dict[str, object]]:
+    """Load a ConditionalFarmratsPointer checkpoint saved by save_conditional_checkpoint."""
+    dev = resolve_device(device)
+    payload = torch.load(Path(path), map_location=dev, weights_only=False)
+    cfg = ConditionalPointerConfig(**payload["config"])
+    model = ConditionalFarmratsPointer(cfg).to(dev)
+    model.load_state_dict(payload["state_dict"])
+    model.eval()
+    return model, payload.get("extra", {})
+
+
+@dataclass
+class QMCEvidenceResult:
+    """Quasi-Monte Carlo Bayesian evidence and posterior summary over a prior box."""
+
+    log_evidence: float
+    posterior_mean: np.ndarray
+    posterior_map: np.ndarray
+    posterior_std: np.ndarray
+    ci_05: np.ndarray
+    ci_95: np.ndarray
+    theta_free_points: np.ndarray
+    log_likelihoods: np.ndarray
+    posterior_weights: np.ndarray
+
+
+def _weighted_quantile(values: np.ndarray, weights: np.ndarray, q: float) -> float:
+    order = np.argsort(values)
+    v = values[order]
+    w = weights[order]
+    cdf = np.cumsum(w)
+    cdf /= cdf[-1]
+    return float(np.interp(q, cdf, v))
+
+
+@torch.no_grad()
+def evaluate_qmc_log_likelihood_matrix(
+    model: ConditionalFarmratsPointer,
+    sequences: list[EventSequence],
+    free_indices: tuple[int, ...],
+    free_bounds: tuple[tuple[float, float], ...],
+    *,
+    fixed_values_per_tree: np.ndarray | None = None,
+    n_samples: int = 256,
+    model_id: int = 0,
+    batch_size: int = 64,
+    seed: int = 0,
+    amp: bool = True,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Evaluate (K, S) log-likelihood matrix of K trees at S Sobol points over free params.
+
+    Args:
+        model: Trained ConditionalFarmratsPointer of dimension theta_dim.
+        sequences: K EventSequence trees.
+        free_indices: Indices into the theta vector that are integrated over.
+        free_bounds: (low, high) uniform prior bounds for each free index.
+        fixed_values_per_tree: Optional array of shape (K, theta_dim) providing known
+            per-tree nuisance coordinates (e.g., sampling_proba); free_indices are overwritten
+            with the Sobol points.
+        n_samples: Number of Sobol points S (rounded up to power of 2 internally if needed,
+            or exact S via random_base2 / sobol).
+        model_id: Model index when model.config.num_models > 1.
+        batch_size: Number of (tree, theta) evaluations per GPU forward pass.
+        seed: Sobol scrambling seed.
+        amp: Whether to use bfloat16 autocast on CUDA.
+
+    Returns:
+        (theta_free_points of shape (S, d_free), log_liks of shape (K, S)).
+    """
+    d_free = len(free_indices)
+    if d_free == 0 or len(free_bounds) != d_free:
+        raise ValueError(
+            "free_indices and free_bounds must have the same positive length"
+        )
+
+    sampler = qmc.Sobol(d=d_free, scramble=True, seed=seed)
+    m_pow = int(np.ceil(np.log2(max(2, n_samples))))
+    unit = sampler.random_base2(m=m_pow)[:n_samples]
+    low = np.array([b[0] for b in free_bounds], dtype=np.float64)
+    high = np.array([b[1] for b in free_bounds], dtype=np.float64)
+    free_pts = qmc.scale(unit, low, high)  # (S, d_free)
+
+    dev = model.current_device()
+    dtype = model.current_dtype()
+    was_training = model.training
+    model.eval()
+    use_amp = amp and dev.type == "cuda"
+    ctx = (
+        torch.amp.autocast("cuda", dtype=torch.bfloat16)
+        if use_amp
+        else contextlib.nullcontext()
+    )
+
+    k_trees = len(sequences)
+    theta_dim = model.config.theta_dim
+    fixed_arr = (
+        np.zeros((k_trees, theta_dim), dtype=np.float64)
+        if fixed_values_per_tree is None
+        else np.asarray(fixed_values_per_tree, dtype=np.float64)
+    )
+    if fixed_arr.shape != (k_trees, theta_dim):
+        raise ValueError(
+            f"Expected fixed_values_per_tree shape ({k_trees}, {theta_dim}), got {fixed_arr.shape}"
+        )
+
+    log_liks = np.empty((k_trees, n_samples), dtype=np.float64)
+    for k_idx, seq in enumerate(sequences):
+        example = prepare_event_example(seq, depth_norm=model.config.depth_norm)
+        full_theta = np.broadcast_to(
+            fixed_arr[k_idx : k_idx + 1], (n_samples, theta_dim)
+        ).copy()
+        for col_i, th_i in enumerate(free_indices):
+            full_theta[:, th_i] = free_pts[:, col_i]
+
+        for start in range(0, n_samples, batch_size):
+            end = min(start + batch_size, n_samples)
+            chunk = end - start
+            batch = collate_events([example] * chunk, dtype=dtype).to(dev)
+            th_t = torch.tensor(full_theta[start:end], device=dev, dtype=dtype)
+            mid_t = (
+                torch.full((chunk,), model_id, device=dev, dtype=torch.long)
+                if model.config.num_models > 1
+                else None
+            )
+            with ctx:
+                lp = model(batch, th_t, model_id=mid_t).float()
+            log_liks[k_idx, start:end] = lp.cpu().numpy()
+
+    if was_training:
+        model.train()
+    return free_pts, log_liks
+
+
+def summarize_qmc_posterior(
+    theta_free_points: np.ndarray,
+    total_log_likelihoods: np.ndarray,
+) -> QMCEvidenceResult:
+    """Compute exact uniform-prior Bayesian evidence and posterior summaries from QMC log-liks."""
+    ll = np.asarray(total_log_likelihoods, dtype=np.float64).reshape(-1)
+    pts = np.asarray(theta_free_points, dtype=np.float64)
+    n_pts = ll.shape[0]
+    if pts.shape[0] != n_pts:
+        raise ValueError(f"Point count {pts.shape[0]} != log-lik count {n_pts}")
+
+    max_ll = float(np.max(ll))
+    shifted = np.exp(ll - max_ll)
+    sum_shifted = float(np.sum(shifted))
+    log_evidence = max_ll + float(np.log(sum_shifted / n_pts))
+    weights = shifted / sum_shifted
+
+    mean = (weights[:, None] * pts).sum(axis=0)
+    var = (weights[:, None] * ((pts - mean[None, :]) ** 2)).sum(axis=0)
+    std = np.sqrt(np.maximum(var, 0.0))
+    map_idx = int(np.argmax(ll))
+    post_map = pts[map_idx].copy()
+
+    d_free = pts.shape[1]
+    ci_05 = np.array(
+        [_weighted_quantile(pts[:, j], weights, 0.05) for j in range(d_free)],
+        dtype=np.float64,
+    )
+    ci_95 = np.array(
+        [_weighted_quantile(pts[:, j], weights, 0.95) for j in range(d_free)],
+        dtype=np.float64,
+    )
+    return QMCEvidenceResult(
+        log_evidence=log_evidence,
+        posterior_mean=mean,
+        posterior_map=post_map,
+        posterior_std=std,
+        ci_05=ci_05,
+        ci_95=ci_95,
+        theta_free_points=pts,
+        log_likelihoods=ll,
+        posterior_weights=weights,
+    )
+
+
+def qmc_log_evidence_and_posterior(
+    model: ConditionalFarmratsPointer,
+    sequences: list[EventSequence],
+    free_indices: tuple[int, ...],
+    free_bounds: tuple[tuple[float, float], ...],
+    *,
+    fixed_values_per_tree: np.ndarray | None = None,
+    n_samples: int = 256,
+    model_id: int = 0,
+    batch_size: int = 64,
+    seed: int = 0,
+    amp: bool = True,
+) -> QMCEvidenceResult:
+    """Compute exact pooled QMC Bayesian evidence and posterior for K trees sharing free params."""
+    pts, ll_mat = evaluate_qmc_log_likelihood_matrix(
+        model,
+        sequences,
+        free_indices,
+        free_bounds,
+        fixed_values_per_tree=fixed_values_per_tree,
+        n_samples=n_samples,
+        model_id=model_id,
+        batch_size=batch_size,
+        seed=seed,
+        amp=amp,
+    )
+    return summarize_qmc_posterior(pts, ll_mat.sum(axis=0))
+
+
+@dataclass
+class PerEventKLResult:
+    """Additive per-event KL divergence between two conditional pointer models (Eq. 5-8)."""
+
+    bin_centers: np.ndarray  # normalized event depth i / m in (0, 1)
+    kl_offdiag_by_bin: (
+        np.ndarray
+    )  # mean parent-attachment KL per event in each depth bin
+    kl_diag_by_bin: (
+        np.ndarray
+    )  # mean branching-vs-sampling KL per event in each depth bin
+    kl_total_by_bin: np.ndarray
+    mean_tree_kl_offdiag: float  # average sum_i KL_offdiag over trees
+    mean_tree_kl_diag: float  # average sum_i KL_diag over trees
+    mean_tree_kl_total: float
+    counts_by_bin: np.ndarray
+
+
+@torch.no_grad()
+def per_event_kl_divergence(
+    model_p: ConditionalFarmratsPointer,
+    thetas_p: np.ndarray,
+    model_q: ConditionalFarmratsPointer,
+    thetas_q: np.ndarray,
+    sequences: list[EventSequence],
+    *,
+    n_bins: int = 20,
+    model_id_p: int = 0,
+    model_id_q: int = 0,
+) -> PerEventKLResult:
+    """Compute exact additive per-event KL(P || Q) localized by normalized event depth i/m.
+
+    Uses the exact chain-rule decomposition of KL divergence for autoregressive pointer models:
+        KL(P || Q) = E_P[ sum_i KL(q_P(. | s_{<i}) || q_Q(. | s_{<i}))
+                        + sum_i KL(r_P(. | s_{<i}, a_i) || r_Q(. | s_{<i}, a_i)) ].
+    """
+    th_p = np.asarray(thetas_p, dtype=np.float64)
+    th_q = np.asarray(thetas_q, dtype=np.float64)
+    if th_p.ndim == 1:
+        th_p = np.broadcast_to(th_p[None, :], (len(sequences), th_p.shape[0]))
+    if th_q.ndim == 1:
+        th_q = np.broadcast_to(th_q[None, :], (len(sequences), th_q.shape[0]))
+
+    eps = 1e-12
+    off_sums = np.zeros(n_bins, dtype=np.float64)
+    diag_sums = np.zeros(n_bins, dtype=np.float64)
+    counts = np.zeros(n_bins, dtype=np.int64)
+    tree_off = np.zeros(len(sequences), dtype=np.float64)
+    tree_diag = np.zeros(len(sequences), dtype=np.float64)
+
+    for idx, seq in enumerate(sequences):
+        cond_p = model_p.event_conditionals(seq, th_p[idx], model_id=model_id_p)
+        cond_q = model_q.event_conditionals(seq, th_q[idx], model_id=model_id_q)
+        m = seq.m
+        n_steps = m - 1
+
+        # Off-diagonal KL at every step i = 1..m-1 over active support.
+        qp = np.clip(cond_p.parent_probs, eps, 1.0)
+        qq = np.clip(cond_q.parent_probs, eps, 1.0)
+        active = cond_p.active_mask
+        kl_off = np.where(active, qp * (np.log(qp) - np.log(qq)), 0.0).sum(axis=1)
+
+        # Diagonal KL on non-trivial diagonal steps.
+        kl_diag = np.zeros(n_steps, dtype=np.float64)
+        if not seq.isochronous:
+            rp = np.clip(cond_p.diag_prob_minus, eps, 1.0 - eps)
+            rq = np.clip(cond_q.diag_prob_minus, eps, 1.0 - eps)
+            nt = cond_p.diag_nontrivial
+            kl_d_raw = rp * np.log(rp / rq) + (1.0 - rp) * np.log(
+                (1.0 - rp) / (1.0 - rq)
+            )
+            kl_diag = np.where(nt, kl_d_raw, 0.0)
+
+        tree_off[idx] = float(kl_off.sum())
+        tree_diag[idx] = float(kl_diag.sum())
+
+        # Bin by normalized event depth i / m in (0, 1).
+        depths = np.arange(1, m, dtype=np.float64) / float(m)
+        bin_idx = np.clip((depths * n_bins).astype(np.int64), 0, n_bins - 1)
+        np.add.at(off_sums, bin_idx, kl_off)
+        np.add.at(diag_sums, bin_idx, kl_diag)
+        np.add.at(counts, bin_idx, 1)
+
+    safe_counts = np.maximum(counts, 1)
+    kl_off_bin = off_sums / safe_counts
+    kl_diag_bin = diag_sums / safe_counts
+    edges = np.linspace(0.0, 1.0, n_bins + 1)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    return PerEventKLResult(
+        bin_centers=centers,
+        kl_offdiag_by_bin=kl_off_bin,
+        kl_diag_by_bin=kl_diag_bin,
+        kl_total_by_bin=kl_off_bin + kl_diag_bin,
+        mean_tree_kl_offdiag=float(tree_off.mean()),
+        mean_tree_kl_diag=float(tree_diag.mean()),
+        mean_tree_kl_total=float((tree_off + tree_diag).mean()),
+        counts_by_bin=counts,
     )

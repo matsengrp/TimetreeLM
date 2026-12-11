@@ -14,6 +14,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -30,6 +31,16 @@ from farmrats2.tokenizer import (
     EventBatch,
     collate_events,
 )
+
+
+@dataclass(frozen=True)
+class ConditionalEventProbs:
+    """Per-step parent and diagonal conditionals for a single EventSequence."""
+
+    parent_probs: np.ndarray  # (L, L) float64; masked to 0 outside active support
+    active_mask: np.ndarray  # (L, L) bool; True where D_{i-1, j} > 0 and j < i
+    diag_prob_minus: np.ndarray  # (L,) float64; r_phi(e_i = -1 | s_{<i}, a_i)
+    diag_nontrivial: np.ndarray  # (L,) bool; True on non-trivial diagonal steps
 
 
 @dataclass
@@ -537,6 +548,13 @@ class ConditionalFarmratsPointer(nn.Module):
         ptr_logits, diag_logits = self.forward_distributions(
             batch, theta, model_id=model_id
         )
+        # Keep log_softmax / softplus in at least float32 for numerical stability under bf16 AMP.
+        out_dtype = (
+            torch.float32
+            if ptr_logits.dtype in (torch.bfloat16, torch.float16)
+            else ptr_logits.dtype
+        )
+        ptr_logits = ptr_logits.to(dtype=out_dtype)
         safe_logits = torch.where(
             batch.step_mask.unsqueeze(-1), ptr_logits, torch.zeros_like(ptr_logits)
         )
@@ -551,6 +569,7 @@ class ConditionalFarmratsPointer(nn.Module):
 
         if not self.isochronous:
             assert diag_logits is not None
+            diag_logits = diag_logits.to(dtype=out_dtype)
             log_r_minus = -F.softplus(-diag_logits)
             log_r_plus = -F.softplus(diag_logits)
             chosen_diag_lp = torch.where(
@@ -584,6 +603,59 @@ class ConditionalFarmratsPointer(nn.Module):
             if model_id.ndim == 0:
                 model_id = model_id.expand(batch.batch_size)
         return self.forward(batch, theta_t, model_id=model_id)
+
+    @torch.no_grad()
+    def event_conditionals(
+        self,
+        seq: EventSequence,
+        theta: np.ndarray | torch.Tensor,
+        *,
+        model_id: int = 0,
+    ) -> ConditionalEventProbs:
+        """Return vectorized per-step parent and diagonal conditionals for one sequence."""
+        if seq.isochronous != self.isochronous:
+            raise ValueError(
+                f"Model isochronous={self.isochronous} != seq isochronous={seq.isochronous}"
+            )
+        device = self.current_device()
+        dtype = self.current_dtype()
+        batch = collate_events(
+            [seq], depth_norm=self.config.depth_norm, dtype=dtype
+        ).to(device)
+        th_t = (
+            theta.to(device=device, dtype=dtype)
+            if isinstance(theta, torch.Tensor)
+            else torch.tensor(
+                np.asarray(theta, dtype=np.float64), device=device, dtype=dtype
+            )
+        )
+        if th_t.ndim == 1:
+            th_t = th_t.unsqueeze(0)
+        mid_t = (
+            torch.tensor([model_id], device=device, dtype=torch.long)
+            if self.config.num_models > 1
+            else None
+        )
+        ptr_logits, diag_logits = self.forward_distributions(
+            batch, th_t, model_id=mid_t
+        )
+        parent_probs = F.softmax(ptr_logits[0].to(torch.float64), dim=-1).cpu().numpy()
+        active_mask = (batch.open_before[0] > 0).cpu().numpy()
+        if not self.isochronous:
+            assert diag_logits is not None
+            diag_prob_minus = (
+                torch.sigmoid(diag_logits[0].to(torch.float64)).cpu().numpy()
+            )
+            diag_nontrivial = batch.diag_nontrivial[0].cpu().numpy()
+        else:
+            diag_prob_minus = np.zeros(seq.length, dtype=np.float64)
+            diag_nontrivial = np.zeros(seq.length, dtype=bool)
+        return ConditionalEventProbs(
+            parent_probs=parent_probs,
+            active_mask=active_mask,
+            diag_prob_minus=diag_prob_minus,
+            diag_nontrivial=diag_nontrivial,
+        )
 
     @torch.no_grad()
     def sample(
