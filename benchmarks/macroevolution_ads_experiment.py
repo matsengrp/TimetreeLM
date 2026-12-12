@@ -58,6 +58,8 @@ from farmrats2.macroevolution import (
     colless_index,
     newick_to_isochronous_timetree,
     simulate_ads,
+    simulate_clads,
+    simulate_crbd,
     tree_to_isochronous_timetree,
     warp_isochronous_timetree,
 )
@@ -336,6 +338,11 @@ def main() -> None:
 
     e1_summary: dict[str, Any] = {}
     e2_summary: dict[str, Any] = {}
+    out_json = args.out_dir / "ads_5model_summary.json"
+    if args.only_empirical and out_json.exists():
+        prev = json.loads(out_json.read_text())
+        e1_summary = prev.get("E1_5way_synthetic", {})
+        e2_summary = prev.get("E2_ads_diagnostics", {})
     if not args.only_empirical:
         # ------------------------------------------------------------------
         # E1: 5-way synthetic model selection (1,000 trees) & ADS recovery
@@ -479,12 +486,14 @@ def main() -> None:
         emp_names.append(cname)
         emp_tts.append(newick_to_isochronous_timetree(path.read_text(), rng=np.random.default_rng(0)))
 
+    # Use seed=77 + idx to match macroevolution_trophy_a.py M3 identically on the 4 shared models.
     emp_evals = {
-        m: evaluate_macro_model_on_trees(m, shape_models[m], timing_models[m], emp_tts, tau_grid=24, seed=42 + idx)
+        m: evaluate_macro_model_on_trees(m, shape_models[m], timing_models[m], emp_tts, tau_grid=24, seed=77 + idx)
         for idx, m in enumerate(ALL_5_MODELS)
     }
     emp_results: dict[str, Any] = {}
     rng_ppc = np.random.default_rng(2029)
+    n_ppc = 200
     for i, cname in enumerate(emp_names):
         tt = emp_tts[i]
         ev_f = {
@@ -495,24 +504,40 @@ def main() -> None:
             m: summarize_weighted(emp_evals[m]["dimless_pts"], emp_evals[m]["shape_ll"][i], emp_evals[m]["log_w_dimless"])["log_evidence"]
             for m in ALL_5_MODELS
         }
+        p_crbd_f = summarize_weighted(emp_evals["CRBD"]["dimless_pts"], emp_evals["CRBD"]["total_marg_ll"][i], emp_evals["CRBD"]["log_w_dimless"])
+        p_clads_f = summarize_weighted(emp_evals["ClaDS"]["dimless_pts"], emp_evals["ClaDS"]["total_marg_ll"][i], emp_evals["ClaDS"]["log_w_dimless"])
         p_ads_f = summarize_weighted(emp_evals["ADS"]["dimless_pts"], emp_evals["ADS"]["total_marg_ll"][i], emp_evals["ADS"]["log_w_dimless"])
         p_ads_s = summarize_weighted(emp_evals["ADS"]["dimless_pts"], emp_evals["ADS"]["shape_ll"][i], emp_evals["ADS"]["log_w_dimless"])
 
-        # ADS posterior predictive Colless check (150 draws)
-        w_ads = p_ads_f["weights"]
-        pts_a_emp = emp_evals["ADS"]["dimless_pts"]
-        ppc_ads = []
-        for _ in range(150):
-            k_idx = int(rng_ppc.choice(len(w_ads), p=w_ads))
-            phi_d, eps_d = float(pts_a_emp[k_idx, 0]), float(pts_a_emp[k_idx, 1])
+        # True posterior predictive Colless checks (n_ppc = 200 posterior parameter draws per model)
+        emp_col = colless_index(tt.seq)
+        ppc_hom, ppc_clads, ppc_ads = [], [], []
+        w_crbd, pts_crbd = p_crbd_f["weights"], emp_evals["CRBD"]["dimless_pts"]
+        w_clads, pts_clads = p_clads_f["weights"], emp_evals["ClaDS"]["dimless_pts"]
+        w_ads, pts_a_emp = p_ads_f["weights"], emp_evals["ADS"]["dimless_pts"]
+        for _ in range(n_ppc):
+            k_h = int(rng_ppc.choice(len(w_crbd), p=w_crbd))
+            ppc_hom.append(colless_index(simulate_crbd(1.0, float(pts_crbd[k_h, 0]), tt.n_tips, rng=rng_ppc).seq))
+        for _ in range(n_ppc):
+            k_c = int(rng_ppc.choice(len(w_clads), p=w_clads))
+            sig_d, alp_d, eps_d = float(pts_clads[k_c, 0]), float(pts_clads[k_c, 1]), float(pts_clads[k_c, 2])
             try:
-                sim_t = simulate_ads(1.0, phi_d, eps_d, tt.n_tips, rng=rng_ppc)
-                ppc_ads.append(colless_index(sim_t.seq))
+                ppc_clads.append(colless_index(simulate_clads(1.0, sig_d, alp_d, eps_d, tt.n_tips, rng=rng_ppc).seq))
             except RuntimeError:
                 pass
-        emp_col = colless_index(tt.seq)
-        q025, q975 = float(np.quantile(ppc_ads, 0.025)), float(np.quantile(ppc_ads, 0.975))
-        ads_pass = bool(q025 <= emp_col <= q975)
+        for _ in range(n_ppc):
+            k_a = int(rng_ppc.choice(len(w_ads), p=w_ads))
+            phi_d, eps_d = float(pts_a_emp[k_a, 0]), float(pts_a_emp[k_a, 1])
+            try:
+                ppc_ads.append(colless_index(simulate_ads(1.0, phi_d, eps_d, tt.n_tips, rng=rng_ppc).seq))
+            except RuntimeError:
+                pass
+        hom_q025, hom_q975 = float(np.quantile(ppc_hom, 0.025)), float(np.quantile(ppc_hom, 0.975))
+        cl_q025, cl_q975 = float(np.quantile(ppc_clads, 0.025)), float(np.quantile(ppc_clads, 0.975))
+        ads_q025, ads_q975 = float(np.quantile(ppc_ads, 0.025)), float(np.quantile(ppc_ads, 0.975))
+        hom_pass = bool(hom_q025 <= emp_col <= hom_q975)
+        clads_pass = bool(cl_q025 <= emp_col <= cl_q975)
+        ads_pass = bool(ads_q025 <= emp_col <= ads_q975)
 
         best_f = max(ev_f, key=lambda k: ev_f[k])
         best_s = max(ev_s, key=lambda k: ev_s[k])
@@ -523,6 +548,8 @@ def main() -> None:
             "log_evidence_shape": ev_s,
             "best_full": best_f,
             "best_shape": best_s,
+            "log_bf_clads_vs_best_homog_full": ev_f["ClaDS"] - max(ev_f["CRBD"], ev_f["DD"]),
+            "log_bf_clads_vs_homog_shape": ev_s["ClaDS"] - ev_s["CRBD"],
             "log_bf_clads_vs_ads_full": ev_f["ClaDS"] - ev_f["ADS"],
             "log_bf_clads_vs_ads_shape": ev_s["ClaDS"] - ev_s["ADS"],
             "log_bf_ads_vs_best_homog_full": ev_f["ADS"] - max(ev_f["CRBD"], ev_f["DD"]),
@@ -535,43 +562,68 @@ def main() -> None:
                 "phi_s": [float(p_ads_s["mean"][0]), float(p_ads_s["ci_05"][0]), float(p_ads_s["ci_95"][0])],
                 "turnover": [float(p_ads_s["mean"][1]), float(p_ads_s["ci_05"][1]), float(p_ads_s["ci_95"][1])],
             },
-            "ads_colless_ppc": {"interval_95": [q025, q975], "passes": ads_pass},
+            "colless_ppc_200draws": {
+                "n_draws": n_ppc,
+                "homog_95_interval": [hom_q025, hom_q975],
+                "homog_passes": hom_pass,
+                "clads_95_interval": [cl_q025, cl_q975],
+                "clads_passes": clads_pass,
+                "ads_95_interval": [ads_q025, ads_q975],
+                "ads_passes": ads_pass,
+            },
+            "ads_colless_ppc": {"interval_95": [ads_q025, ads_q975], "passes": ads_pass},
         }
         print(
-            f"  [{cname:9s} n={tt.n_tips:3d}] Best: Full={best_f} (ClaDS-ADS={ev_f['ClaDS']-ev_f['ADS']:+.1f}, "
-            f"ADS-Hom={ev_f['ADS']-max(ev_f['CRBD'],ev_f['DD']):+.1f}) | "
-            f"Shape={best_s} (ClaDS-ADS={ev_s['ClaDS']-ev_s['ADS']:+.1f}, ADS-Hom={ev_s['ADS']-ev_s['CRBD']:+.1f})"
+            f"  [{cname:9s} n={tt.n_tips:3d}] Best: Full={best_f} (ClaDS-Hom={ev_f['ClaDS']-max(ev_f['CRBD'],ev_f['DD']):+.1f}, "
+            f"ClaDS-ADS={ev_f['ClaDS']-ev_f['ADS']:+.1f}, ADS-Hom={ev_f['ADS']-max(ev_f['CRBD'],ev_f['DD']):+.1f}) | "
+            f"Shape={best_s} (ClaDS-Hom={ev_s['ClaDS']-ev_s['CRBD']:+.1f}, ClaDS-ADS={ev_s['ClaDS']-ev_s['ADS']:+.1f}, ADS-Hom={ev_s['ADS']-ev_s['CRBD']:+.1f})"
         )
         print(
-            f"    ADS Full: phi_s={p_ads_f['mean'][0]:.3f} [{p_ads_f['ci_05'][0]:.3f},{p_ads_f['ci_95'][0]:.3f}], "
-            f"eps={p_ads_f['mean'][1]:.3f} | Colless PPC: emp={emp_col:.4f} vs [{q025:.4f},{q975:.4f}] (pass={ads_pass})"
+            f"    Colless PPC (200 posterior draws): emp={emp_col:.4f} | Hom=[{hom_q025:.3f},{hom_q975:.3f}] ({hom_pass}) | "
+            f"ClaDS=[{cl_q025:.3f},{cl_q975:.3f}] ({clads_pass}) | ADS=[{ads_q025:.3f},{ads_q975:.3f}] ({ads_pass})"
         )
 
     # ------------------------------------------------------------------
     # E4: 42 Jetz Bird Clades (5-Model Exact Pooled Bayes Factors + Speed!)
     # ------------------------------------------------------------------
     print("\n=== E4: 42 Jetz Bird Clades (5-Model Comparison + Wall-Clock Timing) ===")
-    bird_names, bird_tts = [], []
+    bird_names, bird_tts, maliet_maps = [], [], []
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         with zipfile.ZipFile(CLADS_BIRDS_ZIP) as zf:
             for fname in sorted(n for n in zf.namelist() if n.endswith(".Rdata")):
                 conv = rdata.conversion.convert(rdata.parser.parse_data(zf.read(fname)))
                 tr = conv["tree"]
+                maps = conv["MAPS"]
                 root = r_phylo_to_tree(tr["edge"], tr["edge.length"], list(tr["tip.label"]))
                 bird_tts.append(tree_to_isochronous_timetree(root, rng=np.random.default_rng(0)))
                 bird_names.append(fname[:-6])
+                maliet_maps.append([float(maps[0]), float(maps[1]), float(maps[2]), float(maps[3])])
+    maliet_arr = np.asarray(maliet_maps, dtype=np.float64)
 
-    if device.type == "cuda":
-        torch.cuda.synchronize()
-    t0 = time.perf_counter()
-    bird_evals = {
-        m: evaluate_macro_model_on_trees(m, shape_models[m], timing_models[m], bird_tts, tau_grid=20, seed=123 + idx)
-        for idx, m in enumerate(ALL_5_MODELS)
-    }
-    if device.type == "cuda":
-        torch.cuda.synchronize()
-    t_5models_birds = time.perf_counter() - t0
+    bird_evals: dict[str, dict[str, Any]] = {}
+    per_model_seconds: dict[str, float] = {}
+    for idx, m in enumerate(ALL_5_MODELS):
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        tm0 = time.perf_counter()
+        bird_evals[m] = evaluate_macro_model_on_trees(m, shape_models[m], timing_models[m], bird_tts, tau_grid=20, seed=123 + idx)
+        if device.type == "cuda":
+            torch.cuda.synchronize()
+        per_model_seconds[m] = time.perf_counter() - tm0
+    t_5models_birds = float(sum(per_model_seconds.values()))
+    t_clads_birds = float(per_model_seconds["ClaDS"])
+
+    # Dense 1024-QMC MAP-to-MAP diagnostic against published Maliet ClaDS2 MAPs on the 40 in-prior clades
+    old_qmc = MACRO_SPECS["ClaDS"]["dimless_qmc"]
+    MACRO_SPECS["ClaDS"]["dimless_qmc"] = 1024
+    ev_dense_c = evaluate_macro_model_on_trees("ClaDS", shape_models["ClaDS"], timing_models["ClaDS"], bird_tts, tau_grid=20, seed=999)
+    MACRO_SPECS["ClaDS"]["dimless_qmc"] = old_qmc
+    map_dense = ev_dense_c["dimless_pts"][np.argmax(ev_dense_c["total_marg_ll"], axis=1)]
+    in_box = (maliet_arr[:, 0] <= 0.90) & (maliet_arr[:, 1] >= 0.40)
+    slope_sig_in_box = float(np.polyfit(maliet_arr[in_box, 0], map_dense[in_box, 0], 1)[0])
+    slope_alp_in_box = float(np.polyfit(maliet_arr[in_box, 1], map_dense[in_box, 1], 1)[0])
+    print(f"  ClaDS-only timing: {t_clads_birds:.2f}s | 1024-QMC MAP slopes ({int(in_box.sum())}/42 in-prior): sigma={slope_sig_in_box:.3f}, alpha={slope_alp_in_box:.3f}")
 
     best_f_counts = {m: 0 for m in ALL_5_MODELS}
     best_s_counts = {m: 0 for m in ("CRBD", "Protracted", "ClaDS", "ADS")}
@@ -632,7 +684,14 @@ def main() -> None:
         "E2_ads_diagnostics": e2_summary,
         "E3_empirical_de_la_pena": emp_results,
         "E4_birds_42_clades": {
+            "wall_clock_seconds_clads_only": t_clads_birds,
+            "wall_clock_seconds_per_model": per_model_seconds,
             "wall_clock_seconds_5models": t_5models_birds,
+            "clads_1024qmc_in_box_map_slopes": {
+                "n_in_box": int(in_box.sum()),
+                "sigma_slope": slope_sig_in_box,
+                "alpha_slope": slope_alp_in_box,
+            },
             "per_clade_best_full": best_f_counts,
             "per_clade_best_shape": best_s_counts,
             "pooled_log_evidence_full": pooled_f,
@@ -647,7 +706,6 @@ def main() -> None:
             },
         },
     }
-    out_json = args.out_dir / "ads_5model_summary.json"
     out_json.write_text(json.dumps(summary, indent=2))
     print(f"\nWrote {out_json}")
 

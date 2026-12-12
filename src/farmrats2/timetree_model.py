@@ -489,7 +489,7 @@ class EnsembleTimingDecoder(nn.Module):
     """Per-step mixture ensemble of ConditionalTimingDecoder models.
 
     Defines a strictly normalized, dimensionally equivariant timing density:
-        p_ens(Delta t_i | s_{<=i}, Delta t_{<i}, theta) = (1 / M) sum_r p_{psi_r}(Delta t_i | ...).
+        p_ens(Delta t_i | s, Delta t_{<i}, theta) = (1 / M) sum_r p_{psi_r}(Delta t_i | ...).
     """
 
     def __init__(self, members: list[ConditionalTimingDecoder]) -> None:
