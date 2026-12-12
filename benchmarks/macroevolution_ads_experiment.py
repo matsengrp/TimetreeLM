@@ -171,6 +171,7 @@ def main() -> None:
     parser.add_argument("--n-ensemble", type=int, default=5)
     parser.add_argument("--n-workers", type=int, default=32)
     parser.add_argument("--seed", type=int, default=2029)
+    parser.add_argument("--only-empirical", action="store_true", help="Skip E1/E2 and run E3/E4 only")
     args = parser.parse_args()
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -333,123 +334,145 @@ def main() -> None:
     all_datasets = dict(base_datasets)
     all_datasets["ADS"] = ads_ds
 
-    # ------------------------------------------------------------------
-    # E1: 5-way synthetic model selection (1,000 trees) & ADS recovery
-    # ------------------------------------------------------------------
-    print("\n=== E1: 5-Way Synthetic Model Selection (CRBD, DD, Protracted, ClaDS, ADS) ===")
-    all_test_tts: list[Timetree] = []
-    all_true_idx: list[int] = []
-    n_per = args.n_test
-    for m_idx, m in enumerate(ALL_5_MODELS):
-        all_test_tts.extend(all_datasets[m]["test_tts"][:n_per])
-        all_true_idx.extend([m_idx] * n_per)
-    y_true = np.asarray(all_true_idx, dtype=np.int64)
+    e1_summary: dict[str, Any] = {}
+    e2_summary: dict[str, Any] = {}
+    if not args.only_empirical:
+        # ------------------------------------------------------------------
+        # E1: 5-way synthetic model selection (1,000 trees) & ADS recovery
+        # ------------------------------------------------------------------
+        print("\n=== E1: 5-Way Synthetic Model Selection (CRBD, DD, Protracted, ClaDS, ADS) ===")
+        all_test_tts: list[Timetree] = []
+        all_true_idx: list[int] = []
+        n_per = args.n_test
+        for m_idx, m in enumerate(ALL_5_MODELS):
+            all_test_tts.extend(all_datasets[m]["test_tts"][:n_per])
+            all_true_idx.extend([m_idx] * n_per)
+        y_true = np.asarray(all_true_idx, dtype=np.int64)
 
-    ev_full_mat = np.zeros((len(all_test_tts), len(ALL_5_MODELS)), dtype=np.float64)
-    ev_shape_mat = np.zeros((len(all_test_tts), len(ALL_5_MODELS)), dtype=np.float64)
-    evals_synth: dict[str, dict[str, Any]] = {}
-    for m_idx, m in enumerate(ALL_5_MODELS):
-        ev = evaluate_macro_model_on_trees(
-            m, shape_models[m], timing_models[m], all_test_tts, tau_grid=20, seed=10 + m_idx
-        )
-        evals_synth[m] = ev
-        pts = ev["dimless_pts"]
-        lw = ev["log_w_dimless"]
-        for i in range(len(all_test_tts)):
-            ev_full_mat[i, m_idx] = summarize_weighted(pts, ev["total_marg_ll"][i], lw)["log_evidence"]
-            ev_shape_mat[i, m_idx] = summarize_weighted(pts, ev["shape_ll"][i], lw)["log_evidence"]
+        ev_full_mat = np.zeros((len(all_test_tts), len(ALL_5_MODELS)), dtype=np.float64)
+        ev_shape_mat = np.zeros((len(all_test_tts), len(ALL_5_MODELS)), dtype=np.float64)
+        evals_synth: dict[str, dict[str, Any]] = {}
+        for m_idx, m in enumerate(ALL_5_MODELS):
+            ev = evaluate_macro_model_on_trees(
+                m, shape_models[m], timing_models[m], all_test_tts, tau_grid=20, seed=10 + m_idx
+            )
+            evals_synth[m] = ev
+            pts = ev["dimless_pts"]
+            lw = ev["log_w_dimless"]
+            for i in range(len(all_test_tts)):
+                ev_full_mat[i, m_idx] = summarize_weighted(pts, ev["total_marg_ll"][i], lw)["log_evidence"]
+                ev_shape_mat[i, m_idx] = summarize_weighted(pts, ev["shape_ll"][i], lw)["log_evidence"]
 
-    pred_full = np.argmax(ev_full_mat, axis=1)
-    acc_5way = float(np.mean(pred_full == y_true))
-    conf_5way = np.zeros((5, 5), dtype=int)
-    for yt, yp in zip(y_true, pred_full, strict=True):
-        conf_5way[int(yt), int(yp)] += 1
-    per_class_5way = {
-        m: float(conf_5way[i, i] / max(1, conf_5way[i].sum()))
-        for i, m in enumerate(ALL_5_MODELS)
-    }
-    print(f"  5-way Full-Timetree Accuracy: {acc_5way * 100:.1f}%")
-    print("  Per-class:", {k: f"{v * 100:.1f}%" for k, v in per_class_5way.items()})
-    print("  Confusion matrix (rows=true, cols=pred; order=CRBD,DD,Prot,ClaDS,ADS):")
-    print(conf_5way)
-
-    # Head-to-head ClaDS vs ADS accuracy (both full timetree and clock-free shape!)
-    clads_idx, ads_idx = ALL_5_MODELS.index("ClaDS"), ALL_5_MODELS.index("ADS")
-    h2h_mask = (y_true == clads_idx) | (y_true == ads_idx)
-    h2h_true = (y_true[h2h_mask] == ads_idx).astype(int)
-    h2h_pred_full = (ev_full_mat[h2h_mask, ads_idx] > ev_full_mat[h2h_mask, clads_idx]).astype(int)
-    h2h_pred_shape = (ev_shape_mat[h2h_mask, ads_idx] > ev_shape_mat[h2h_mask, clads_idx]).astype(int)
-    h2h_full_acc = float(np.mean(h2h_pred_full == h2h_true))
-    h2h_shape_acc = float(np.mean(h2h_pred_shape == h2h_true))
-    print(f"  Head-to-head ClaDS vs. ADS (400 trees): Full={h2h_full_acc * 100:.1f}% | Shape-only={h2h_shape_acc * 100:.1f}%")
-
-    # ADS parameter recovery (phi_s, turnover, lam0)
-    ev_ads = evals_synth["ADS"]
-    sl_ads = slice(ads_idx * n_per, (ads_idx + 1) * n_per)
-    pts_a = ev_ads["dimless_pts"]
-    lw_a = ev_ads["log_w_dimless"]
-    yt_ads = all_datasets["ADS"]["test_thetas"][:n_per]
-
-    means_f, ci05_f, ci95_f = np.zeros((n_per, 2)), np.zeros((n_per, 2)), np.zeros((n_per, 2))
-    means_s, ci05_s, ci95_s = np.zeros((n_per, 2)), np.zeros((n_per, 2)), np.zeros((n_per, 2))
-    for i in range(n_per):
-        pf = summarize_weighted(pts_a, ev_ads["total_marg_ll"][sl_ads][i], lw_a)
-        ps = summarize_weighted(pts_a, ev_ads["shape_ll"][sl_ads][i], lw_a)
-        means_f[i], ci05_f[i], ci95_f[i] = pf["mean"], pf["ci_05"], pf["ci_95"]
-        means_s[i], ci05_s[i], ci95_s[i] = ps["mean"], ps["ci_05"], ps["ci_95"]
-
-    ads_recovery = {}
-    for j, pname in enumerate(("phi_s", "turnover")):
-        rf = regression_metrics(yt_ads[:, j], means_f[:, j], ci05_f[:, j], ci95_f[:, j])
-        rs = regression_metrics(yt_ads[:, j], means_s[:, j], ci05_s[:, j], ci95_s[:, j])
-        ads_recovery[pname] = {"full_timetree": rf, "shape_only": rs}
-        print(
-            f"  [ADS {pname:8s}] Full: r={rf['r']:.3f}, RMSE={rf['rmse']:.3f}, CI90={rf['ci90_coverage']*100:.0f}% | "
-            f"Shape: r={rs['r']:.3f}, RMSE={rs['rmse']:.3f}, CI90={rs['ci90_coverage']*100:.0f}%"
-        )
-
-    # ------------------------------------------------------------------
-    # E2: ADS Nested Shape-vs.-Timing Fisher + Clock-Warp Stress Test
-    # ------------------------------------------------------------------
-    print("\n=== E2: ADS Nested Fisher & Clock-Warp Stress Test ===")
-    joint_ads = ShapeFirstTimetreeModel(ads_shape, ads_timing, shape_param_indices=(0, 1))
-    rng_f = np.random.default_rng(404)
-    ads_fisher_tts = [simulate_ads(1.0, 0.45, 0.25, int(rng_f.integers(150, 351)), rng=rng_f) for _ in range(40)]
-    f_ads = nested_fisher_decomposition(
-        joint_ads,
-        ads_fisher_tts,
-        np.array([0.45, 0.25, 1.0], dtype=np.float64),
-    )
-    ads_param_names = ("phi_s", "turnover", "tau")
-    print(
-        "  ADS Nested Fisher shape fractions: "
-        + ", ".join(f"{n}={v*100:.1f}%" for n, v in zip(ads_param_names, f_ads.shape_fraction_diag, strict=True))
-    )
-
-    ads_sub = ads_ds["test_tts"][:50]
-    ads_th_sub = ads_ds["test_thetas"][:50]
-    warp_ads: dict[str, Any] = {}
-    for wname, wfn in [("identity", None), ("power_0.5", power_clock_warp(0.5)), ("power_2.0", power_clock_warp(2.0))]:
-        w_tts = ads_sub if wfn is None else [warp_isochronous_timetree(t, wfn) for t in ads_sub]
-        ev_w = evaluate_macro_model_on_trees("ADS", ads_shape, ads_timing, w_tts, tau_grid=20, seed=77)
-        pf_phi = [summarize_weighted(ev_w["dimless_pts"], ev_w["total_marg_ll"][i], ev_w["log_w_dimless"])["mean"][0] for i in range(50)]
-        ps_phi = [summarize_weighted(ev_w["dimless_pts"], ev_w["shape_ll"][i], ev_w["log_w_dimless"])["mean"][0] for i in range(50)]
-        rf_w = regression_metrics(ads_th_sub[:, 0], np.asarray(pf_phi))
-        rs_w = regression_metrics(ads_th_sub[:, 0], np.asarray(ps_phi))
-        warp_ads[wname] = {
-            "full_phi_r": rf_w["r"], "full_phi_rmse": rf_w["rmse"],
-            "shape_phi_r": rs_w["r"], "shape_phi_rmse": rs_w["rmse"],
+        pred_full = np.argmax(ev_full_mat, axis=1)
+        acc_5way = float(np.mean(pred_full == y_true))
+        conf_5way = np.zeros((5, 5), dtype=int)
+        for yt, yp in zip(y_true, pred_full, strict=True):
+            conf_5way[int(yt), int(yp)] += 1
+        per_class_5way = {
+            m: float(conf_5way[i, i] / max(1, conf_5way[i].sum()))
+            for i, m in enumerate(ALL_5_MODELS)
         }
-        print(f"  [ADS warp {wname:9s}] Full phi_s r={rf_w['r']:.3f} (RMSE={rf_w['rmse']:.3f}) | Shape phi_s r={rs_w['r']:.3f}")
+        print(f"  5-way Full-Timetree Accuracy: {acc_5way * 100:.1f}%")
+        print("  Per-class:", {k: f"{v * 100:.1f}%" for k, v in per_class_5way.items()})
+        print("  Confusion matrix (rows=true, cols=pred; order=CRBD,DD,Prot,ClaDS,ADS):")
+        print(conf_5way)
+
+        clads_idx, ads_idx = ALL_5_MODELS.index("ClaDS"), ALL_5_MODELS.index("ADS")
+        h2h_mask = (y_true == clads_idx) | (y_true == ads_idx)
+        h2h_true = (y_true[h2h_mask] == ads_idx).astype(int)
+        h2h_pred_full = (ev_full_mat[h2h_mask, ads_idx] > ev_full_mat[h2h_mask, clads_idx]).astype(int)
+        h2h_pred_shape = (ev_shape_mat[h2h_mask, ads_idx] > ev_shape_mat[h2h_mask, clads_idx]).astype(int)
+        h2h_full_acc = float(np.mean(h2h_pred_full == h2h_true))
+        h2h_shape_acc = float(np.mean(h2h_pred_shape == h2h_true))
+        print(f"  Head-to-head ClaDS vs. ADS (400 trees): Full={h2h_full_acc * 100:.1f}% | Shape-only={h2h_shape_acc * 100:.1f}%")
+
+        ev_ads = evals_synth["ADS"]
+        sl_ads = slice(ads_idx * n_per, (ads_idx + 1) * n_per)
+        pts_a = ev_ads["dimless_pts"]
+        lw_a = ev_ads["log_w_dimless"]
+        yt_ads = all_datasets["ADS"]["test_thetas"][:n_per]
+
+        means_f, ci05_f, ci95_f = np.zeros((n_per, 2)), np.zeros((n_per, 2)), np.zeros((n_per, 2))
+        means_s, ci05_s, ci95_s = np.zeros((n_per, 2)), np.zeros((n_per, 2)), np.zeros((n_per, 2))
+        for i in range(n_per):
+            pf = summarize_weighted(pts_a, ev_ads["total_marg_ll"][sl_ads][i], lw_a)
+            ps = summarize_weighted(pts_a, ev_ads["shape_ll"][sl_ads][i], lw_a)
+            means_f[i], ci05_f[i], ci95_f[i] = pf["mean"], pf["ci_05"], pf["ci_95"]
+            means_s[i], ci05_s[i], ci95_s[i] = ps["mean"], ps["ci_05"], ps["ci_95"]
+
+        ads_recovery = {}
+        for j, pname in enumerate(("phi_s", "turnover")):
+            rf = regression_metrics(yt_ads[:, j], means_f[:, j], ci05_f[:, j], ci95_f[:, j])
+            rs = regression_metrics(yt_ads[:, j], means_s[:, j], ci05_s[:, j], ci95_s[:, j])
+            ads_recovery[pname] = {"full_timetree": rf, "shape_only": rs}
+            print(
+                f"  [ADS {pname:8s}] Full: r={rf['r']:.3f}, RMSE={rf['rmse']:.3f}, CI90={rf['ci90_coverage']*100:.0f}% | "
+                f"Shape: r={rs['r']:.3f}, RMSE={rs['rmse']:.3f}, CI90={rs['ci90_coverage']*100:.0f}%"
+            )
+
+        e1_summary = {
+            "models": list(ALL_5_MODELS),
+            "accuracy_5way_full": acc_5way,
+            "per_class_5way_full": per_class_5way,
+            "confusion_matrix_5way_full": conf_5way.tolist(),
+            "clads_vs_ads_head2head_full_acc": h2h_full_acc,
+            "clads_vs_ads_head2head_shape_acc": h2h_shape_acc,
+            "ads_parameter_recovery": ads_recovery,
+        }
+
+        # ------------------------------------------------------------------
+        # E2: ADS Nested Shape-vs.-Timing Fisher + Clock-Warp Stress Test
+        # ------------------------------------------------------------------
+        print("\n=== E2: ADS Nested Fisher & Clock-Warp Stress Test ===")
+        joint_ads = ShapeFirstTimetreeModel(ads_shape, ads_timing, shape_param_indices=(0, 1))
+        rng_f = np.random.default_rng(404)
+        ads_fisher_tts = [simulate_ads(1.0, 0.45, 0.25, int(rng_f.integers(150, 351)), rng=rng_f) for _ in range(40)]
+        f_ads = nested_fisher_decomposition(
+            joint_ads,
+            ads_fisher_tts,
+            np.array([0.45, 0.25, 1.0], dtype=np.float64),
+        )
+        ads_param_names = ("phi_s", "turnover", "tau")
+        print(
+            "  ADS Nested Fisher shape fractions: "
+            + ", ".join(f"{n}={v*100:.1f}%" for n, v in zip(ads_param_names, f_ads.shape_fraction_diag, strict=True))
+        )
+
+        ads_sub = ads_ds["test_tts"][:50]
+        ads_th_sub = ads_ds["test_thetas"][:50]
+        warp_ads: dict[str, Any] = {}
+        for wname, wfn in [("identity", None), ("power_0.5", power_clock_warp(0.5)), ("power_2.0", power_clock_warp(2.0))]:
+            w_tts = ads_sub if wfn is None else [warp_isochronous_timetree(t, wfn) for t in ads_sub]
+            ev_w = evaluate_macro_model_on_trees("ADS", ads_shape, ads_timing, w_tts, tau_grid=20, seed=77)
+            pf_phi = [summarize_weighted(ev_w["dimless_pts"], ev_w["total_marg_ll"][i], ev_w["log_w_dimless"])["mean"][0] for i in range(50)]
+            ps_phi = [summarize_weighted(ev_w["dimless_pts"], ev_w["shape_ll"][i], ev_w["log_w_dimless"])["mean"][0] for i in range(50)]
+            rf_w = regression_metrics(ads_th_sub[:, 0], np.asarray(pf_phi))
+            rs_w = regression_metrics(ads_th_sub[:, 0], np.asarray(ps_phi))
+            warp_ads[wname] = {
+                "full_phi_r": rf_w["r"], "full_phi_rmse": rf_w["rmse"],
+                "shape_phi_r": rs_w["r"], "shape_phi_rmse": rs_w["rmse"],
+            }
+            print(f"  [ADS warp {wname:9s}] Full phi_s r={rf_w['r']:.3f} (RMSE={rf_w['rmse']:.3f}) | Shape phi_s r={rs_w['r']:.3f}")
+
+        e2_summary = {
+            "nested_fisher": {
+                "param_names": list(ads_param_names),
+                "diag_fisher_shape": np.diag(f_ads.fisher_shape).tolist(),
+                "diag_fisher_timing": np.diag(f_ads.fisher_timing).tolist(),
+                "shape_fraction": f_ads.shape_fraction_diag.tolist(),
+                "timing_fraction": (1.0 - f_ads.shape_fraction_diag).tolist(),
+            },
+            "clock_warp": warp_ads,
+        }
 
     # ------------------------------------------------------------------
     # E3: Empirical Cetaceans, Conifers, Eucalypts (5 models!)
     # ------------------------------------------------------------------
     print("\n=== E3: Empirical Cetaceans, Conifers, Eucalypts (5-Model Bayes Factors & Colless PPC) ===")
     emp_specs = [
-        ("cetaceans", DEEP_BD_EMPIRICAL_DIR / "cetaceans_87.nwk"),
-        ("conifers", DEEP_BD_EMPIRICAL_DIR / "conifers_489.nwk"),
-        ("eucalypts", DEEP_BD_EMPIRICAL_DIR / "eucalypts_674.nwk"),
+        ("cetaceans", DEEP_BD_EMPIRICAL_DIR / "cetaceans.nwk"),
+        ("conifers", DEEP_BD_EMPIRICAL_DIR / "conifers.nwk"),
+        ("eucalypts", DEEP_BD_EMPIRICAL_DIR / "eucalypts.nwk"),
     ]
     emp_names, emp_tts = [], []
     for cname, path in emp_specs:
@@ -605,25 +628,8 @@ def main() -> None:
             "ads_qmc": ADS_SPEC["dimless_qmc"],
         },
         "training_ads": {"shape": s_metas, "timing": t_metas},
-        "E1_5way_synthetic": {
-            "models": list(ALL_5_MODELS),
-            "accuracy_5way_full": acc_5way,
-            "per_class_5way_full": per_class_5way,
-            "confusion_matrix_5way_full": conf_5way.tolist(),
-            "clads_vs_ads_head2head_full_acc": h2h_full_acc,
-            "clads_vs_ads_head2head_shape_acc": h2h_shape_acc,
-            "ads_parameter_recovery": ads_recovery,
-        },
-        "E2_ads_diagnostics": {
-            "nested_fisher": {
-                "param_names": list(ads_param_names),
-                "diag_fisher_shape": np.diag(f_ads.fisher_shape).tolist(),
-                "diag_fisher_timing": np.diag(f_ads.fisher_timing).tolist(),
-                "shape_fraction": f_ads.shape_fraction_diag.tolist(),
-                "timing_fraction": (1.0 - f_ads.shape_fraction_diag).tolist(),
-            },
-            "clock_warp": warp_ads,
-        },
+        "E1_5way_synthetic": e1_summary,
+        "E2_ads_diagnostics": e2_summary,
         "E3_empirical_de_la_pena": emp_results,
         "E4_birds_42_clades": {
             "wall_clock_seconds_5models": t_5models_birds,
