@@ -19,6 +19,7 @@ from farmrats2.macroevolution import (
     pybus_harvey_gamma,
     r_phylo_to_tree,
     sackin_index,
+    simulate_ads,
     simulate_clads,
     simulate_crbd,
     simulate_dd,
@@ -46,6 +47,8 @@ def test_isochronous_simulators_roundtrip_and_timescale_equivariance() -> None:
         simulate_dd(1.2, 0.2, 0.85, 40, rng=rng),
         simulate_protracted(1.2, 0.2, 0.4, 40, rng=rng),
         simulate_clads(1.2, 0.55, 0.75, 0.15, 40, rng=rng),
+        simulate_ads(1.2, 0.45, 0.25, 40, rng=rng),
+        simulate_ads(1.2, 0.45, 0.25, 40, symmetric=True, rng=rng),
     ]
     for tt in trees:
         assert tt.seq.isochronous
@@ -64,6 +67,11 @@ def test_isochronous_simulators_roundtrip_and_timescale_equivariance() -> None:
     c2 = simulate_clads(0.25, 0.5, 0.8, 0.2, 30, rng=np.random.default_rng(77))
     assert c1.seq == c2.seq
     assert np.allclose(c2.waiting_times, 4.0 * c1.waiting_times, rtol=1e-12)
+
+    a1 = simulate_ads(1.0, 0.45, 0.25, 30, rng=np.random.default_rng(77))
+    a2 = simulate_ads(0.25, 0.45, 0.25, 30, rng=np.random.default_rng(77))
+    assert a1.seq == a2.seq
+    assert np.allclose(a2.waiting_times, 4.0 * a1.waiting_times, rtol=1e-12)
 
 
 def test_isochronous_clock_warp_invariance_and_biological_signatures() -> None:

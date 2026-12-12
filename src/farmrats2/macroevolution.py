@@ -18,6 +18,7 @@ utilities, and tree-balance / branching-time adequacy statistics (Colless, Sacki
 
 from __future__ import annotations
 
+import heapq
 import math
 from collections import defaultdict
 from collections.abc import Callable
@@ -765,6 +766,141 @@ def simulate_clads(
     raise RuntimeError(
         f"ClaDS simulation failed to reach {n_tips} extant tips "
         f"(lam0={lam0}, sigma={sigma}, alpha={alpha_clads}, turnover={turnover})"
+    )
+
+
+def simulate_ads(
+    lam0: float,
+    phi_s: float,
+    turnover: float,
+    n_tips: int,
+    *,
+    symmetric: bool = False,
+    max_trials: int = 500,
+    max_events: int = 500_000,
+    rng: np.random.Generator | None = None,
+) -> Timetree:
+    """Simulate a crown-conditioned Age-Dependent Speciation (ADS) extant timetree.
+
+    Implements the non-Markovian Weibull Bellman-Harris branching process of
+    Hagen, Hartmann, Steel & Stadler (Syst. Biol. 2015; TreeSimGM):
+    - Speciation waiting times follow Weibull(shape=phi_s, scale=beta_s) parameterized
+      by mean speciation time theta_s = 1 / lam0 = beta_s * Gamma(1 + 1 / phi_s).
+      Values phi_s < 1 yield decreasing speciation hazard with species age and
+      empirically imbalanced trees (approaching PDA as phi_s -> 0); phi_s = 1
+      reduces identically to CRBD.
+    - Extinction follows a constant-rate exponential process with rate mu = turnover * lam0.
+    - Under the default asymmetric (peripatric) mode, one daughter resets to age 0 while
+      the mother retains her current age; under symmetric (allopatric) mode both daughters
+      reset to age 0.
+    - Stops upon reaching n_tips extant lineages at the next scheduled event time
+      (exact match to CRBD/DD/Protracted/ClaDS stopping convention).
+    """
+    if (
+        lam0 <= 0.0
+        or not (0.15 <= phi_s <= 3.0)
+        or not (0.0 <= turnover < 0.90)
+        or n_tips < 2
+    ):
+        raise ValueError(
+            f"Invalid ADS parameters (lam0={lam0}, phi_s={phi_s}, turnover={turnover}, n_tips={n_tips})"
+        )
+    if rng is None:
+        rng = np.random.default_rng()
+
+    log_beta = -math.lgamma(1.0 + 1.0 / phi_s) - math.log(lam0)
+    beta_s = math.exp(log_beta)
+    inv_phi = 1.0 / phi_s
+    mu = turnover * lam0
+
+    def _draw_next_spec_time(birth_t: float, cur_age: float) -> float:
+        e_draw = float(rng.exponential(1.0))
+        if cur_age <= 0.0:
+            log_next_age = log_beta + math.log(max(e_draw, 1e-300)) * inv_phi
+        else:
+            h_cur = (cur_age / beta_s) ** phi_s
+            log_next_age = log_beta + math.log(h_cur + e_draw) * inv_phi
+        if log_next_age > 50.0:
+            return math.inf
+        return birth_t + math.exp(log_next_age)
+
+    def _draw_ext_time(cur_t: float) -> float:
+        if mu <= 0.0:
+            return math.inf
+        return cur_t + float(rng.exponential(1.0 / mu))
+
+    for _ in range(max_trials):
+        parent = [-1, 0, 0]
+        left = [1, -1, -1]
+        right = [2, -1, -1]
+        split_time = [0.0, 0.0, 0.0]
+
+        # Priority queue entries: (event_time, node_id, is_birth, birth_time, ext_time)
+        heap: list[tuple[float, int, bool, float, float]] = []
+        for u in (1, 2):
+            ts = _draw_next_spec_time(0.0, 0.0)
+            te = _draw_ext_time(0.0)
+            if ts <= te:
+                heapq.heappush(heap, (ts, u, True, 0.0, te))
+            else:
+                heapq.heappush(heap, (te, u, False, 0.0, te))
+
+        n_ev = 0
+        while heap and len(heap) < n_tips and n_ev < max_events:
+            t, u, is_birth, birth_u, te_u = heapq.heappop(heap)
+            if not math.isfinite(t):
+                break
+            n_ev += 1
+
+            if is_birth:
+                split_time[u] = t
+                c1 = len(parent)
+                c2 = c1 + 1
+                parent.append(u)
+                parent.append(u)
+                left.append(-1)
+                left.append(-1)
+                right.append(-1)
+                right.append(-1)
+                split_time.append(t)
+                split_time.append(t)
+                left[u] = c1
+                right[u] = c2
+
+                # Daughter c1 always starts at age 0.
+                ts1 = _draw_next_spec_time(t, 0.0)
+                te1 = _draw_ext_time(t)
+                if ts1 <= te1:
+                    heapq.heappush(heap, (ts1, c1, True, t, te1))
+                else:
+                    heapq.heappush(heap, (te1, c1, False, t, te1))
+
+                # Daughter c2: inherits mother's age under asymmetric mode, or resets to 0.
+                if symmetric:
+                    ts2 = _draw_next_spec_time(t, 0.0)
+                    te2 = _draw_ext_time(t)
+                    b2 = t
+                else:
+                    b2 = birth_u
+                    ts2 = _draw_next_spec_time(b2, t - b2)
+                    te2 = te_u  # memoryless exponential extinction
+                if ts2 <= te2:
+                    heapq.heappush(heap, (ts2, c2, True, b2, te2))
+                else:
+                    heapq.heappush(heap, (te2, c2, False, b2, te2))
+
+        if len(heap) == n_tips and math.isfinite(heap[0][0]):
+            t_stop = heap[0][0]
+            extant = [item[1] for item in heap]
+            tt = _prune_extant_isochronous(
+                parent, left, right, split_time, extant, t_stop
+            )
+            if tt is not None:
+                return tt
+
+    raise RuntimeError(
+        f"ADS simulation failed to reach {n_tips} extant tips "
+        f"(lam0={lam0}, phi_s={phi_s}, turnover={turnover})"
     )
 
 
