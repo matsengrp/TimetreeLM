@@ -1003,3 +1003,56 @@ class EnsembleConditionalPointer(nn.Module):
             if model_id.ndim == 0:
                 model_id = model_id.expand(batch.batch_size)
         return self.forward(batch, th_t, model_id=model_id)
+
+    @torch.no_grad()
+    def event_conditionals(
+        self,
+        seq: EventSequence,
+        theta: np.ndarray | torch.Tensor,
+        *,
+        model_id: int = 0,
+    ) -> ConditionalEventProbs:
+        """Return vectorized per-step mixture parent and diagonal conditionals."""
+        if seq.isochronous != self.isochronous:
+            raise ValueError(
+                f"Model isochronous={self.isochronous} != seq isochronous={seq.isochronous}"
+            )
+        device = self.current_device()
+        dtype = self.current_dtype()
+        batch = collate_events(
+            [seq], depth_norm=self.config.depth_norm, dtype=dtype
+        ).to(device)
+        th_t = (
+            theta.to(device=device, dtype=dtype)
+            if isinstance(theta, torch.Tensor)
+            else torch.tensor(
+                np.asarray(theta, dtype=np.float64), device=device, dtype=dtype
+            )
+        )
+        if th_t.ndim == 1:
+            th_t = th_t.unsqueeze(0)
+        mid_t = (
+            torch.tensor([model_id], device=device, dtype=torch.long)
+            if self.config.num_models > 1
+            else None
+        )
+        ptr_logits, diag_logits = self.forward_distributions(
+            batch, th_t, model_id=mid_t
+        )
+        parent_probs = F.softmax(ptr_logits[0].to(torch.float64), dim=-1).cpu().numpy()
+        active_mask = (batch.open_before[0] > 0).cpu().numpy()
+        if not self.isochronous:
+            assert diag_logits is not None
+            diag_prob_minus = (
+                torch.sigmoid(diag_logits[0].to(torch.float64)).cpu().numpy()
+            )
+            diag_nontrivial = batch.diag_nontrivial[0].cpu().numpy()
+        else:
+            diag_prob_minus = np.zeros(seq.length, dtype=np.float64)
+            diag_nontrivial = np.zeros(seq.length, dtype=bool)
+        return ConditionalEventProbs(
+            parent_probs=parent_probs,
+            active_mask=active_mask,
+            diag_prob_minus=diag_prob_minus,
+            diag_nontrivial=diag_nontrivial,
+        )

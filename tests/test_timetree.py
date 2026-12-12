@@ -366,6 +366,14 @@ def test_ensemble_conditional_pointer_normalization_and_jensen(
         ens_nll = float(-ens_lps.mean().item())
         assert ens_nll < mean_member_nll
 
+        # Verify event_conditionals returns exact per-step probability average
+        ec_ens = ens.event_conditionals(seqs[0], theta)
+        ec_members = [m.event_conditionals(seqs[0], theta) for m in members]
+        avg_parent = np.mean([c.parent_probs for c in ec_members], axis=0)
+        avg_diag = np.mean([c.diag_prob_minus for c in ec_members], axis=0)
+        np.testing.assert_allclose(ec_ens.parent_probs, avg_parent, atol=1e-6)
+        np.testing.assert_allclose(ec_ens.diag_prob_minus, avg_diag, atol=1e-6)
+
 
 def test_ensemble_timing_decoder_equivariance_and_jensen() -> None:
     """Per-step timing ensemble preserves exact dimensional equivariance and Jensen's inequality."""
