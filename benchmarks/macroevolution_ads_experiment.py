@@ -220,28 +220,33 @@ def main() -> None:
                 sm,
                 [t.seq for t in ads_ds["train_tts"]],
                 ads_ds["train_thetas"][:, :2],
-                [t.seq for t in ads_ds["val_tts"]],
-                ads_ds["val_thetas"][:, :2],
+                val_seqs=[t.seq for t in ads_ds["val_tts"]],
+                val_thetas=ads_ds["val_thetas"][:, :2],
                 config=TrainConfig(
                     epochs=args.shape_epochs,
                     batch_size=args.batch_size,
-                    lr=1.5e-3,
+                    lr=5e-4 if args.d_model >= 128 else 1e-3,
                     weight_decay=1e-4,
-                    seed=args.seed + 100 + 37 * ens_idx,
+                    grad_clip=0.5,
+                    scheduler="cosine",
+                    restore_best=True,
+                    seed=args.seed + 1000 * ens_idx,
+                    device=str(device),
+                    amp=True,
+                    bucket_by_length=True,
                 ),
-                device=device,
             )
             s_extra = {
                 "ens_idx": ens_idx,
                 "best_val_nll": res.best_val_nll,
-                "final_train_nll": res.train_nlls[-1],
+                "final_train_nll": res.train_nll_history[-1],
                 "elapsed_seconds": res.elapsed_seconds,
             }
             save_conditional_checkpoint(s_ckpt, sm, extra=s_extra)
             print(f"  -> ADS shape [ens {ens_idx + 1}] best_val_nll={res.best_val_nll:.3f} ({res.elapsed_seconds:.1f}s)")
-        s_members.append(sm)
+        s_members.append(sm.eval())
         s_metas.append(s_extra)
-    ads_shape = EnsembleConditionalPointer(s_members)
+    ads_shape = EnsembleConditionalPointer(s_members).eval()
 
     t_paths = _macro_ckpt_paths(ckpt_dir, "ADS_iso_timing", args.n_ensemble)
     t_members: list[ConditionalTimingDecoder] = []
@@ -258,9 +263,9 @@ def main() -> None:
                 d_model=args.d_model,
                 d_cond=args.d_model,
                 num_heads=4,
-                enc_layers=args.enc_layers,
-                dec_layers=args.dec_layers,
-                num_components=8,
+                num_encoder_layers=args.enc_layers,
+                num_decoder_layers=args.dec_layers,
+                num_mixtures=8,
                 dropout=0.05,
             )
             tm = ConditionalTimingDecoder(tcfg)
@@ -272,28 +277,33 @@ def main() -> None:
                 tm,
                 ads_ds["train_tts"],
                 ads_ds["train_thetas"],
-                ads_ds["val_tts"],
-                ads_ds["val_thetas"],
+                val_timetrees=ads_ds["val_tts"],
+                val_thetas=ads_ds["val_thetas"],
                 config=TrainConfig(
                     epochs=args.timing_epochs,
                     batch_size=args.batch_size,
-                    lr=1.5e-3,
+                    lr=2e-3,
                     weight_decay=1e-4,
-                    seed=args.seed + 500 + 37 * ens_idx,
+                    grad_clip=1.0,
+                    scheduler="cosine",
+                    restore_best=True,
+                    seed=args.seed + 1000 * ens_idx + 50,
+                    device=str(device),
+                    amp=True,
+                    bucket_by_length=True,
                 ),
-                device=device,
             )
             t_extra = {
                 "ens_idx": ens_idx,
                 "best_val_nll": tres.best_val_nll,
-                "final_train_nll": tres.train_nlls[-1],
+                "final_train_nll": tres.train_nll_history[-1],
                 "elapsed_seconds": tres.elapsed_seconds,
             }
             save_timing_checkpoint(t_ckpt, tm, extra=t_extra)
             print(f"  -> ADS timing [ens {ens_idx + 1}] best_val_nll={tres.best_val_nll:.3f} ({tres.elapsed_seconds:.1f}s)")
-        t_members.append(tm)
+        t_members.append(tm.eval())
         t_metas.append(t_extra)
-    ads_timing = EnsembleTimingDecoder(t_members)
+    ads_timing = EnsembleTimingDecoder(t_members).eval()
 
     # 3. Load existing 4 models from base-dir
     base_ckpt_dir = args.base_dir / "checkpoints"
@@ -402,17 +412,18 @@ def main() -> None:
     # E2: ADS Nested Shape-vs.-Timing Fisher + Clock-Warp Stress Test
     # ------------------------------------------------------------------
     print("\n=== E2: ADS Nested Fisher & Clock-Warp Stress Test ===")
-    joint_ads = ShapeFirstTimetreeModel(ads_shape, ads_timing, shape_dim=2, timescale_index=2)
+    joint_ads = ShapeFirstTimetreeModel(ads_shape, ads_timing, shape_param_indices=(0, 1))
+    rng_f = np.random.default_rng(404)
+    ads_fisher_tts = [simulate_ads(1.0, 0.45, 0.25, int(rng_f.integers(150, 351)), rng=rng_f) for _ in range(40)]
     f_ads = nested_fisher_decomposition(
         joint_ads,
-        ads_ds["test_tts"][:60],
-        ads_ds["test_thetas"][:60],
-        param_names=("phi_s", "turnover", "tau"),
-        device=device,
+        ads_fisher_tts,
+        np.array([0.45, 0.25, 1.0], dtype=np.float64),
     )
+    ads_param_names = ("phi_s", "turnover", "tau")
     print(
         "  ADS Nested Fisher shape fractions: "
-        + ", ".join(f"{n}={v*100:.1f}%" for n, v in zip(f_ads.param_names, f_ads.shape_fraction, strict=True))
+        + ", ".join(f"{n}={v*100:.1f}%" for n, v in zip(ads_param_names, f_ads.shape_fraction_diag, strict=True))
     )
 
     ads_sub = ads_ds["test_tts"][:50]
@@ -605,9 +616,11 @@ def main() -> None:
         },
         "E2_ads_diagnostics": {
             "nested_fisher": {
-                "param_names": list(f_ads.param_names),
-                "shape_fraction": f_ads.shape_fraction.tolist(),
-                "timing_fraction": f_ads.timing_fraction.tolist(),
+                "param_names": list(ads_param_names),
+                "diag_fisher_shape": np.diag(f_ads.fisher_shape).tolist(),
+                "diag_fisher_timing": np.diag(f_ads.fisher_timing).tolist(),
+                "shape_fraction": f_ads.shape_fraction_diag.tolist(),
+                "timing_fraction": (1.0 - f_ads.shape_fraction_diag).tolist(),
             },
             "clock_warp": warp_ads,
         },
