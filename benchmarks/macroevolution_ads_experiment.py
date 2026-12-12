@@ -176,7 +176,7 @@ def main() -> None:
     args.out_dir.mkdir(parents=True, exist_ok=True)
     ckpt_dir = args.out_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
-    device = resolve_device("auto")
+    device = resolve_device(None)
     print(f"Device: {device}")
 
     # 1. Simulate or load ADS dataset
