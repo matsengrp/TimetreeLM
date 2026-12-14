@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import rdata
 
-from benchmarks.macroevolution_trophy_a import CLADS_BIRDS_ZIP
+from benchmarks.macroevolution_trophy_a import CLADS_BIRDS_ZIP, MACRO_SPECS
 
 FULL_MODELS = ("CRBD", "DD", "Protracted", "ClaDS", "ADS")
 SHAPE_MODELS = ("CRBD", "Protracted", "ClaDS", "ADS")
@@ -44,10 +44,7 @@ def r(x: np.ndarray, y: np.ndarray) -> float:
 
 
 def best_stage(target: dict) -> dict:
-    return max(
-        (s for s in target["stages"] if s["stage"] != "original"),
-        key=lambda s: s["ess"],
-    )
+    return next(s for s in target["stages"] if s["stage"] == target["best_stage"])
 
 
 def main() -> None:
@@ -58,7 +55,12 @@ def main() -> None:
 
     refined: dict = {}
     for p in args.refined:
-        refined.update(json.loads(p.read_text())["birds"])
+        part = json.loads(p.read_text())["birds"]
+        if refined.keys() & part.keys():
+            raise ValueError(
+                f"{p} repeats targets: {sorted(refined.keys() & part.keys())[:3]}"
+            )
+        refined.update(part)
     maliet = load_maliet_maps()
     clades = sorted(maliet)
 
@@ -95,7 +97,9 @@ def main() -> None:
     fm = np.array([r["clads_full_mean"] for r in rows])
     sm = np.array([r["clads_shape_mean"] for r in rows])
     fmap = np.array([r["clads_full_map"] for r in rows])
-    in_box = (mal[:, 0] <= 0.90) & (mal[:, 1] >= 0.40)
+    # Clades whose published (sigma, alpha, turnover) MAP lies inside the ClaDS prior box.
+    bounds = np.array(MACRO_SPECS["ClaDS"]["dimless_bounds"])
+    in_box = np.all((mal[:, :3] >= bounds[:, 0]) & (mal[:, :3] <= bounds[:, 1]), axis=1)
     summary = {
         "n_clades": len(rows),
         "correlation_vs_maliet_mcmc": {

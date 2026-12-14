@@ -24,25 +24,23 @@ def test_refined_evidence_and_mean_match_gaussian(monkeypatch, m, mu):
     def log_lik(pts):
         return -0.5 * np.sum(((pts - mu) / sd) ** 2, axis=1)
 
-    def fake_evaluate(models, m, tts, pts, tau_grid, amp=False):
+    def fake_evaluate(models, m, tts, pts, tau_grid, amp=False, tau_adaptive=True):
         return {"full": log_lik(pts)[None, :]}
 
     monkeypatch.setattr(refine, "evaluate", fake_evaluate)
     orig = refine._dimless_sobol_grid_n(m, 64, seed=1)
     dense = refine._dimless_sobol_grid_n(m, 4096, seed=2)
-    out = refine.refine_target(
+    out, (pts, ll) = refine.refine_target(
         None,
         m,
         [0],
         "full",
         (orig, log_lik(orig)),
-        (orig, log_lik(orig)),
         (dense, log_lik(dense)),
         tau_grid=20,
         n_local=1024,
-        target_ess=200,
+        n_final=4096,
         log_drop=15,
-        max_stages=4,
         seed=3,
     )
     d = len(mu)
@@ -52,7 +50,7 @@ def test_refined_evidence_and_mean_match_gaussian(monkeypatch, m, mu):
     best = next(s for s in out["stages"] if s["stage"] == out["best_stage"])
     assert best["log_evidence"] == pytest.approx(true_log_z, abs=0.3)
     np.testing.assert_allclose(best["mean"], mu, atol=sd)
-    # The saved arrays are the best stage's own points and log-likelihoods.
-    pts, ll = out["_best_arrays"]
+    assert best["wall_mass"] < 1e-3
+    # The returned arrays are the final stage's own points and log-likelihoods.
     np.testing.assert_array_equal(ll, log_lik(pts))
     assert refine.summarize(pts, ll, 0.0)["ess"] == pytest.approx(best["ess"])

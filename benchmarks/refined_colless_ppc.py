@@ -71,9 +71,13 @@ def main() -> None:
             pts = arrs[f"{cname}/{m}/full/pts"]
             w = posterior_weights(arrs[f"{cname}/{m}/full/ll"])
             draws = draw_colless(sim, pts, w, tt.n_tips, args.n_draws, rng)
+            if not draws:
+                raise RuntimeError(f"every {m} simulation failed for {cname}")
             lo, hi = float(np.quantile(draws, 0.025)), float(np.quantile(draws, 0.975))
             row[m] = {
                 "n_draws": len(draws),
+                # Draws whose simulation failed (RuntimeError) are dropped, not redrawn.
+                "n_failed": args.n_draws - len(draws),
                 "ess": float(1.0 / np.sum(w**2)),
                 "interval_95": [lo, hi],
                 "passes": bool(lo <= emp <= hi),

@@ -27,14 +27,15 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks.macroevolution_ads_experiment import ALL_5_MODELS
-from benchmarks.macroevolution_trophy_a import MACRO_SPECS
 from benchmarks.refine_pooled_posteriors import (
     evaluate,
     load_birds,
     load_empirical,
     load_models,
+    prior_box,
     sobol_in_box,
     summarize,
+    wall_mass,
 )
 from farmrats2.training import resolve_device
 
@@ -44,8 +45,7 @@ def best_box(target: dict, m: str) -> tuple[np.ndarray, np.ndarray]:
     st = next(s for s in target["stages"] if s["stage"] == target["best_stage"])
     if "box_lo" in st:
         return np.array(st["box_lo"]), np.array(st["box_hi"])
-    bounds = MACRO_SPECS[m]["dimless_bounds"]
-    return np.array([b[0] for b in bounds]), np.array([b[1] for b in bounds])
+    return prior_box(m)
 
 
 def best_stage_of(targets: dict, key: str) -> dict:
@@ -55,26 +55,9 @@ def best_stage_of(targets: dict, key: str) -> dict:
     return t
 
 
-def wall_mass(pts, ll, lo, hi, m) -> float:
-    """Posterior mass within one grid spacing of a box wall that is not a prior wall."""
-    bounds = MACRO_SPECS[m]["dimless_bounds"]
-    lo0 = np.array([b[0] for b in bounds])
-    hi0 = np.array([b[1] for b in bounds])
-    w = np.exp(ll - ll.max())
-    w /= w.sum()
-    h = (hi - lo) / len(pts) ** (1.0 / pts.shape[1])
-    near = np.zeros(len(pts), dtype=bool)
-    for j in range(pts.shape[1]):
-        if lo[j] > lo0[j] + 1e-12:
-            near |= pts[:, j] < lo[j] + h[j]
-        if hi[j] < hi0[j] - 1e-12:
-            near |= pts[:, j] > hi[j] - h[j]
-    return float(w[near].sum())
-
-
 def compare(models, m, tt, pts, tau_grid, tau_ref, lo, hi) -> dict:
-    ll = evaluate(models, m, [tt], pts, tau_grid)["full"][0]
-    ll_ref = evaluate(models, m, [tt], pts, tau_ref)["full"][0]
+    ll = evaluate(models, m, [tt], pts, tau_grid, tau_adaptive=False)["full"][0]
+    ll_ref = evaluate(models, m, [tt], pts, tau_ref, tau_adaptive=False)["full"][0]
     s, r = summarize(pts, ll, 0.0), summarize(pts, ll_ref, 0.0)
     return {
         "n_tips": tt.n_tips,

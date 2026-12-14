@@ -5,17 +5,29 @@ one large tree, the default 32-192 point Sobol grids put almost all posterior we
 on one point (ESS near 1), so the reported means and 90% CIs are grid artifacts.
 
 This script reuses the frozen 5-member ensembles from the trophy-A and ADS runs. For
-each target it reports the original grid (seeds as in those runs) in bf16 and in
-fp32, then a dense fp32 Sobol grid over the full prior box, then up to --max-stages
-Sobol grids on boxes around the posterior mass, stopping early once the ESS is at
-least --target-ess. Each box covers every point within --log-drop nats of the best
-point, so its width does not shrink much and uniform points in it reach an ESS of
-about n_local * (sqrt(pi / (2 * log_drop)))**d: about 330, 107 and 35 for
-d = 1, 2, 3 at the defaults. Models with d >= 2 therefore run every stage; the
-stages then act as replicate estimates of the same posterior. A box of volume V inside the
-prior box of volume V0 adds log(V / V0) to the log evidence, which is exact when the
-likelihood outside the box is negligible; the script checks that by requiring the
-box to cover every point within --log-drop nats of the best point of the stage before.
+each target it reports four stages:
+
+- original: the published grid, seeds and tau quadrature, in bf16, which reproduces
+  the published numbers;
+- dense: a dense Sobol grid over the full prior box;
+- local: a Sobol grid on the box around the dense stage's posterior mass;
+- final: a larger Sobol grid on the box around the local stage's posterior mass.
+
+The final stage is the reported one. Every stage after the original is scored in fp32
+with the adaptive log-tau quadrature of evaluate_macro_model_on_trees; the published
+20-24 fixed nodes are too far apart for large trees. Each box covers every point
+within --log-drop nats of the best point of the stage before, padded by one grid
+spacing. A box of volume V inside the prior box of volume V0 adds log(V / V0) to the
+log evidence, which is exact when the likelihood outside the box is negligible. Each
+stage records wall_mass, the posterior mass within one grid spacing of a box wall that
+is not a prior wall; a large value means the box cut off posterior mass.
+
+For a Gaussian posterior the box spans about +-sqrt(2 * log_drop) standard deviations,
+so N uniform points in it reach an ESS of about N * (pi / (2 * log_drop))**(d / 2):
+about 1300, 430 and 140 for d = 1, 2, 3 with the default 4096 final points.
+
+Birds are refined both per clade and pooled over the 42 clades; both slice the same
+per-tree evaluations of the dense stage.
 
 Run from the farmrats2 repo root:
     python -m benchmarks.refine_pooled_posteriors --out results/refined_posteriors.json
@@ -146,12 +158,18 @@ def box_around_mass(
 
 
 def evaluate(
-    models, m: str, tts: list, pts: np.ndarray, tau_grid: int, amp: bool = False
+    models,
+    m: str,
+    tts: list,
+    pts: np.ndarray,
+    tau_grid: int,
+    amp: bool = False,
+    tau_adaptive: bool = True,
 ) -> dict[str, np.ndarray]:
-    """Per-tree log-likelihoods at pts, in fp32 unless amp is set.
+    """Per-tree log-likelihoods at pts, in fp32 with adaptive log-tau nodes by default.
 
     bf16 autocast shifts the log evidence of the 674-tip eucalypt tree by about 2 nats
-    for CRBD and ADS (refined stages, bf16 against fp32); it does not limit the ESS.
+    for CRBD and ADS (refined stages, bf16 against fp32).
     """
     shape_models, timing_models = models
     ev = evaluate_macro_model_on_trees(
@@ -162,8 +180,33 @@ def evaluate(
         tau_grid=tau_grid,
         dimless_pts=pts,
         amp=amp,
+        tau_adaptive=tau_adaptive,
     )
     return {"full": ev["total_marg_ll"], "shape": ev["shape_ll"]}
+
+
+def wall_mass(
+    pts: np.ndarray, ll: np.ndarray, lo: np.ndarray, hi: np.ndarray, m: str
+) -> float:
+    """Posterior mass within one grid spacing of a box wall that is not a prior wall."""
+    lo0, hi0 = prior_box(m)
+    w = np.exp(ll - ll.max())
+    w /= w.sum()
+    h = (hi - lo) / len(pts) ** (1.0 / pts.shape[1])
+    near = np.zeros(len(pts), dtype=bool)
+    for j in range(pts.shape[1]):
+        if lo[j] > lo0[j] + 1e-12:
+            near |= pts[:, j] < lo[j] + h[j]
+        if hi[j] < hi0[j] - 1e-12:
+            near |= pts[:, j] > hi[j] - h[j]
+    return float(w[near].sum())
+
+
+def prior_box(m: str) -> tuple[np.ndarray, np.ndarray]:
+    bounds = MACRO_SPECS[m]["dimless_bounds"]
+    lo = np.array([b[0] for b in bounds], dtype=np.float64)
+    hi = np.array([b[1] for b in bounds], dtype=np.float64)
+    return lo, hi
 
 
 def refine_target(
@@ -172,55 +215,47 @@ def refine_target(
     tts: list,
     kind: str,
     original: tuple[np.ndarray, np.ndarray],
-    original32: tuple[np.ndarray, np.ndarray],
     dense: tuple[np.ndarray, np.ndarray],
     *,
     tau_grid: int,
     n_local: int,
-    target_ess: float,
+    n_final: int,
     log_drop: float,
-    max_stages: int,
     seed: int,
-) -> dict[str, Any]:
-    """Refine one posterior: kind is 'full' or 'shape'; the likelihood is summed over tts."""
-    bounds = MACRO_SPECS[m]["dimless_bounds"]
-    lo0 = np.array([b[0] for b in bounds], dtype=np.float64)
-    hi0 = np.array([b[1] for b in bounds], dtype=np.float64)
-    log_v0 = float(np.sum(np.log(hi0 - lo0)))
+) -> tuple[dict[str, Any], tuple[np.ndarray, np.ndarray]]:
+    """Refine one posterior: kind is 'full' or 'shape'; the likelihood is summed over tts.
 
+    Returns the summary and the final stage's points and summed log-likelihoods.
+    """
+    lo0, hi0 = prior_box(m)
+    log_v0 = float(np.sum(np.log(hi0 - lo0)))
     stages = [
         {"stage": "original", **summarize(*original, 0.0)},
-        {"stage": "original_fp32", **summarize(*original32, 0.0)},
-        {"stage": "dense", **summarize(*dense, 0.0)},
+        {"stage": "dense", **summarize(*dense, 0.0), "wall_mass": 0.0},
     ]
-    # Points and summed log-likelihoods of each fp32 stage, to save the best one.
-    arrays = [original32, dense]
     pts, ll = dense
-    for k in range(max_stages):
-        if stages[-1]["ess"] >= target_ess:
-            break
+    for k, (name, n) in enumerate((("local", n_local), ("final", n_final))):
         lo, hi = box_around_mass(pts, ll, lo0, hi0, log_drop)
         log_frac = float(np.sum(np.log(hi - lo))) - log_v0
-        pts = sobol_in_box(lo, hi, n_local, seed=seed + k)
+        pts = sobol_in_box(lo, hi, n, seed=seed + k)
         ll = evaluate(models, m, tts, pts, tau_grid)[kind].sum(axis=0)
         stages.append(
             {
-                "stage": f"local{k + 1}",
+                "stage": name,
                 "box_lo": lo.tolist(),
                 "box_hi": hi.tolist(),
                 **summarize(pts, ll, log_frac),
+                "wall_mass": wall_mass(pts, ll, lo, hi, m),
             }
         )
-        arrays.append((pts, ll))
-    best = max(range(1, len(stages)), key=lambda i: stages[i]["ess"])
-    return {
+    summary = {
         "model": m,
         "kind": kind,
         "names": list(MACRO_SPECS[m].get("dimless_names", [])),
         "stages": stages,
-        "best_stage": stages[best]["stage"],
-        "_best_arrays": arrays[best - 1],
+        "best_stage": "final",
     }
+    return summary, (pts, ll)
 
 
 def run_tree_set(
@@ -230,63 +265,66 @@ def run_tree_set(
     *,
     tau_grid: int,
     seed_base: int,
-    pooled_idx: list[list[int]],
-    pooled_labels: list[str],
-    args,
-) -> dict[str, Any]:
-    """Refine every model for each group of trees in pooled_idx (one group = one target)."""
+    groups: dict[str, list[int]],
+    model_names: list[str],
+    n_dense: int,
+    n_dense_1d: int,
+    n_local: int,
+    n_final: int,
+    log_drop: float,
+    seed: int,
+) -> tuple[dict[str, Any], dict[str, tuple[np.ndarray, np.ndarray]]]:
+    """Refine every model for each group of trees (one group = one target)."""
     out: dict[str, Any] = {}
+    arrays: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     for m_idx, m in enumerate(ALL_5_MODELS):
-        if args.models and m not in args.models:
+        if m not in model_names:
             continue
         t0 = time.perf_counter()
         orig_pts = _dimless_sobol_grid(m, seed=seed_base + m_idx)
-        # bf16 as in the published runs, so this stage reproduces them.
-        orig = evaluate(models, m, tts, orig_pts, tau_grid, amp=True)
-        orig32 = evaluate(models, m, tts, orig_pts, tau_grid)
+        # bf16 and fixed tau nodes as in the published runs, so this stage reproduces them.
+        orig = evaluate(
+            models, m, tts, orig_pts, tau_grid, amp=True, tau_adaptive=False
+        )
         d = len(MACRO_SPECS[m]["dimless_bounds"])
-        n_dense = args.n_dense_1d if d == 1 else args.n_dense
-        dense_pts = _dimless_sobol_grid_n(m, n_dense, seed=args.seed)
+        dense_pts = _dimless_sobol_grid_n(
+            m, n_dense_1d if d == 1 else n_dense, seed=seed
+        )
         dense = evaluate(models, m, tts, dense_pts, tau_grid)
         kinds = ("full", "shape") if m in SHAPE_MODELS else ("full",)
-        for g_label, idx in zip(pooled_labels, pooled_idx, strict=True):
+        for g_label, idx in groups.items():
             sub = [tts[i] for i in idx]
             for kind in kinds:
                 key = f"{g_label}/{m}/{kind}"
-                out[key] = refine_target(
+                out[key], arrays[key] = refine_target(
                     models,
                     m,
                     sub,
                     kind,
                     (orig_pts, orig[kind][idx].sum(axis=0)),
-                    (orig_pts, orig32[kind][idx].sum(axis=0)),
                     (dense_pts, dense[kind][idx].sum(axis=0)),
                     tau_grid=tau_grid,
-                    n_local=args.n_local,
-                    target_ess=args.target_ess,
-                    log_drop=args.log_drop,
-                    max_stages=args.max_stages,
-                    seed=args.seed + 17,
+                    n_local=n_local,
+                    n_final=n_final,
+                    log_drop=log_drop,
+                    seed=seed + 17,
                 )
-                st = out[key]["stages"]
                 print(
                     f"[{label}] {key}: "
                     + " | ".join(
                         f"{s['stage']} ESS={s['ess']:.1f} logZ={s['log_evidence']:.2f} "
                         f"mean={np.round(s['mean'], 4).tolist()}"
-                        for s in st
+                        + (f" wall={s['wall_mass']:.3f}" if "wall_mass" in s else "")
+                        for s in out[key]["stages"]
                     ),
                     flush=True,
                 )
         print(f"[{label}] {m} done in {time.perf_counter() - t0:.0f}s", flush=True)
-    return out
+    return out, arrays
 
 
 def _dimless_sobol_grid_n(m: str, n: int, seed: int) -> np.ndarray:
-    bounds = MACRO_SPECS[m]["dimless_bounds"]
-    lo = np.array([b[0] for b in bounds], dtype=np.float64)
-    hi = np.array([b[1] for b in bounds], dtype=np.float64)
-    return sobol_in_box(lo, hi, n, seed=seed)
+    return sobol_in_box(*prior_box(m), n, seed=seed)
 
 
 def main() -> None:
@@ -301,22 +339,18 @@ def main() -> None:
     parser.add_argument("--n-dense", type=int, default=4096)
     parser.add_argument("--n-dense-1d", type=int, default=1024)
     parser.add_argument("--n-local", type=int, default=1024)
-    parser.add_argument("--target-ess", type=float, default=200.0)
+    parser.add_argument("--n-final", type=int, default=4096)
     parser.add_argument("--log-drop", type=float, default=15.0)
-    parser.add_argument("--max-stages", type=int, default=4)
     parser.add_argument("--seed", type=int, default=4242)
     parser.add_argument("--only", choices=["birds", "empirical"], default=None)
-    parser.add_argument("--models", nargs="*", choices=ALL_5_MODELS, default=None)
     parser.add_argument(
-        "--per-clade",
-        action="store_true",
-        help="Refine each bird clade on its own instead of pooling",
+        "--models", nargs="*", choices=ALL_5_MODELS, default=ALL_5_MODELS
     )
     parser.add_argument(
         "--save-points",
         type=Path,
         default=None,
-        help="npz of each target's best-ESS stage: <key>/pts and <key>/ll (summed log-likelihood)",
+        help="npz of each target's final stage: <key>/pts and <key>/ll (summed log-likelihood)",
     )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
@@ -324,45 +358,51 @@ def main() -> None:
     device = resolve_device(None)
     models = load_models(args.base_dir, args.ads_dir, args.n_ensemble, device)
     result: dict[str, Any] = {"config": {k: str(v) for k, v in vars(args).items()}}
+    arrays: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    common = dict(
+        model_names=args.models,
+        n_dense=args.n_dense,
+        n_dense_1d=args.n_dense_1d,
+        n_local=args.n_local,
+        n_final=args.n_final,
+        log_drop=args.log_drop,
+        seed=args.seed,
+    )
 
     if args.only in (None, "birds"):
         bird_names, bird_tts = load_birds()
-        if args.per_clade:
-            idx, labels = [[i] for i in range(len(bird_tts))], bird_names
-        else:
-            idx, labels = [list(range(len(bird_tts)))], ["pooled42"]
+        groups = {c: [i] for i, c in enumerate(bird_names)}
+        groups["pooled42"] = list(range(len(bird_tts)))
         # Seeds 123 + model index and tau_grid=20 match the published bird runs.
-        result["birds"] = run_tree_set(
+        result["birds"], a = run_tree_set(
             models,
             "birds",
             bird_tts,
             tau_grid=20,
             seed_base=123,
-            pooled_idx=idx,
-            pooled_labels=labels,
-            args=args,
+            groups=groups,
+            **common,
         )
+        arrays.update(a)
     if args.only in (None, "empirical"):
         names, emp_tts = load_empirical()
         # Seeds 77 + model index and tau_grid=24 match the published empirical runs.
-        result["empirical"] = run_tree_set(
+        result["empirical"], a = run_tree_set(
             models,
             "empirical",
             emp_tts,
             tau_grid=24,
             seed_base=77,
-            pooled_idx=[[i] for i in range(len(emp_tts))],
-            pooled_labels=names,
-            args=args,
+            groups={c: [i] for i, c in enumerate(names)},
+            **common,
         )
+        arrays.update(a)
 
-    arrays = {}
-    for group in ("birds", "empirical"):
-        for key, v in result.get(group, {}).items():
-            pts, ll = v.pop("_best_arrays")
-            arrays[f"{key}/pts"], arrays[f"{key}/ll"] = pts, ll
     if args.save_points is not None:
-        np.savez(args.save_points, **arrays)
+        flat = {}
+        for key, (pts, ll) in arrays.items():
+            flat[f"{key}/pts"], flat[f"{key}/ll"] = pts, ll
+        np.savez(args.save_points, **flat)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result, indent=2))
     print(f"Wrote {args.out}")
