@@ -261,6 +261,9 @@ def main() -> None:
     parser.add_argument("--only", choices=["birds", "empirical"], default=None)
     parser.add_argument("--models", nargs="*", choices=ALL_5_MODELS, default=None)
     parser.add_argument(
+        "--per-clade", action="store_true", help="Refine each bird clade on its own instead of pooling"
+    )
+    parser.add_argument(
         "--save-points", type=Path, default=None,
         help="npz of each target's best-ESS stage: <key>/pts and <key>/ll (summed log-likelihood)",
     )
@@ -272,11 +275,15 @@ def main() -> None:
     result: dict[str, Any] = {"config": {k: str(v) for k, v in vars(args).items()}}
 
     if args.only in (None, "birds"):
-        _, bird_tts = load_birds()
+        bird_names, bird_tts = load_birds()
+        if args.per_clade:
+            idx, labels = [[i] for i in range(len(bird_tts))], bird_names
+        else:
+            idx, labels = [list(range(len(bird_tts)))], ["pooled42"]
         # Seeds 123 + model index and tau_grid=20 match the published bird runs.
         result["birds"] = run_tree_set(
             models, "birds", bird_tts, tau_grid=20, seed_base=123,
-            pooled_idx=[list(range(len(bird_tts)))], pooled_labels=["pooled42"], args=args,
+            pooled_idx=idx, pooled_labels=labels, args=args,
         )
     if args.only in (None, "empirical"):
         names, emp_tts = load_empirical()
