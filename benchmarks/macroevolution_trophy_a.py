@@ -583,14 +583,20 @@ def evaluate_macro_model_on_trees(
     seed: int = 0,
     shape_batch_size: int = 64,
     timing_batch_size: int = 128,
+    dimless_pts: np.ndarray | None = None,
+    amp: bool = True,
 ) -> dict[str, Any]:
     """Evaluate per-tree shape-only AND scale-invariant full-timetree likelihoods.
 
     Uses a scale-invariant Jeffreys prior on log(tau) centered on each tree's Yule
     timescale tau_hat = H / log(n / 2), with identical log-width 2*tau_log_halfwidth
     across all 4 models so Bayes factors are exact and unit-invariant.
+
+    dimless_pts, when given, replaces the model's default Sobol grid; seed is then
+    unused.
     """
-    dimless_pts = _dimless_sobol_grid(model_name, seed=seed)
+    if dimless_pts is None:
+        dimless_pts = _dimless_sobol_grid(model_name, seed=seed)
     s_d, d_dim = dimless_pts.shape
     gl_x, gl_w = np.polynomial.legendre.leggauss(tau_grid)
     log_tau_offsets = tau_log_halfwidth * gl_x  # [-hw, +hw]
@@ -600,7 +606,7 @@ def evaluate_macro_model_on_trees(
 
     dev = timing_model.current_device()
     dtype = timing_model.current_dtype()
-    use_amp = dev.type == "cuda"
+    use_amp = amp and dev.type == "cuda"
     ctx = (
         torch.amp.autocast("cuda", dtype=torch.bfloat16)
         if use_amp
