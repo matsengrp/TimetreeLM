@@ -84,15 +84,15 @@ pytest -v
 
 ### 2. Empirical NLL Parity (`benchmarks/nll_parity.py`)
 
-Held-out negative log-likelihood (nats / tree, lower is better) on heterochronous benchmarks (NVIDIA RTX 5050):
+Held-out negative log-likelihood (nats / tree, lower is better) on heterochronous benchmarks. Every model trains with no validation set and is scored at its final epoch (rerun 2026-12-14 at `846db07` on an RTX PRO 6000; JSONs in `matsengrp/timetreelm-experiments` `results/nll_parity/`). PR #53 columns are the published `farmrats` reference runs.
 
 | Benchmark | Ground Truth | Cell-Level Lex (`xf_shared_shared_vt` / `xf_binary_vt`) | `FARMRATS-Pointer` (`d=64, L=3`) |
 | --- | :---: | :---: | :---: |
-| Beta-Bernoulli ($\alpha=1, \beta=1$, $n \in [3, 10]$) | 7.011 | 7.088 / 7.081 (42s / 40s) | 7.179 (22s) |
-| Beta-Bernoulli ($\alpha=10, \beta=1$, $n \in [3, 10]$) | 2.120 | 2.141 / 2.136 (42s / 41s) | 2.157 (22s) |
-| Grape-bunch (30 grapes, 5 shoulders, $n \le 40$) | 12.312 | 13.523 / 13.968 (PR #53 ref) | **12.388** (104s) |
-| Wyatt / Jaffe B-cell ($n \in [3, 50]$, exact shared 5,525 test) | — | 9.038 / 9.137 (PR #53 lex) | **8.387** (123s) |
-| Tang B-cell ($n \in [3, 50]$, 13,184 test) | — | 9.056 / 9.208 (PR #53 ref) | **8.806** (345s) |
+| Beta-Bernoulli ($\alpha=1, \beta=1$, $n \in [3, 10]$) | 7.011 | 7.092 / 7.109 (18s / 14s) | 7.198 (23s) |
+| Beta-Bernoulli ($\alpha=10, \beta=1$, $n \in [3, 10]$) | 2.120 | 2.135 / 2.140 (16s / 14s) | 2.168 (22s) |
+| Grape-bunch (30 grapes, 5 shoulders, $n \le 40$) | 12.312 | 13.523 / 13.968 (PR #53 ref) | **12.419** (87s) |
+| Wyatt / Jaffe B-cell ($n \in [3, 50]$, 5,542 test) | — | 9.038 / 9.137 (PR #53 lex, 5,525-tree test split) | **8.584** (117s) |
+| Tang B-cell ($n \in [3, 50]$, 13,184 test) | — | 9.056 / 9.208 (PR #53 ref) | **8.846** (196s) |
 
 ### 3. Scaling Benchmark (`benchmarks/scaling_benchmark.py`)
 
