@@ -130,8 +130,16 @@ def benchmark_cell_reference(
     batch_size: int = 8,
     n_iters: int = 5,
 ) -> dict:
-    """Measure reference cell-level lexicographic transformer where it fits in memory."""
+    """Measure the reference cell-level lexicographic transformer; record OOM on CUDA."""
     seq_len_cell = (n_tips - 2) * (2 * n_tips - 1)
+    # Only a CUDA allocation failure is caught below; on CPU a large n would
+    # exhaust host memory instead, so keep the old size limit there.
+    if device.type != "cuda" and n_tips > 60:
+        return {
+            "n_tips": n_tips,
+            "cell_seq_len": seq_len_cell,
+            "status": "skipped on CPU (O(n^4) attention)",
+        }
 
     try:
         with warnings.catch_warnings():

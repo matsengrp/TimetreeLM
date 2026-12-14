@@ -84,7 +84,7 @@ pytest -v
 
 ### 2. Empirical NLL Parity (`benchmarks/nll_parity.py`)
 
-Held-out negative log-likelihood (nats / tree, lower is better) on heterochronous benchmarks. Every model trains with no validation set and is scored at its final epoch (rerun 2026-12-14 at `846db07` on an RTX PRO 6000; JSONs in `matsengrp/timetreelm-experiments` `results/nll_parity/`). PR #53 columns are the published `farmrats` reference runs.
+Held-out negative log-likelihood (nats / tree, lower is better) on heterochronous benchmarks. Every model rerun here trains with no validation set and is scored at its final epoch (rerun 2026-12-14 at `846db07` on an RTX PRO 6000; JSONs in `matsengrp/timetreelm-experiments` `results/nll_parity/`). Cells marked PR #53 are the earlier published `farmrats` reference runs.
 
 | Benchmark | Ground Truth | Cell-Level Lex (`xf_shared_shared_vt` / `xf_binary_vt`) | `FARMRATS-Pointer` (`d=64, L=3`) |
 | --- | :---: | :---: | :---: |

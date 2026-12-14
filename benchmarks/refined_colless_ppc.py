@@ -17,7 +17,12 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks.refine_pooled_posteriors import load_empirical
-from farmrats2.macroevolution import colless_index, simulate_ads, simulate_clads, simulate_crbd
+from farmrats2.macroevolution import (
+    colless_index,
+    simulate_ads,
+    simulate_clads,
+    simulate_crbd,
+)
 
 
 def posterior_weights(ll: np.ndarray) -> np.ndarray:
@@ -25,7 +30,9 @@ def posterior_weights(ll: np.ndarray) -> np.ndarray:
     return w / w.sum()
 
 
-def draw_colless(sim, pts: np.ndarray, w: np.ndarray, n_tips: int, n_draws: int, rng) -> list[float]:
+def draw_colless(
+    sim, pts: np.ndarray, w: np.ndarray, n_tips: int, n_draws: int, rng
+) -> list[float]:
     out = []
     for _ in range(n_draws):
         k = int(rng.choice(len(w), p=w))
@@ -38,7 +45,9 @@ def draw_colless(sim, pts: np.ndarray, w: np.ndarray, n_tips: int, n_draws: int,
 
 SIMS = {
     "CRBD": lambda p, n, rng: simulate_crbd(1.0, float(p[0]), n, rng=rng),
-    "ClaDS": lambda p, n, rng: simulate_clads(1.0, float(p[0]), float(p[1]), float(p[2]), n, rng=rng),
+    "ClaDS": lambda p, n, rng: simulate_clads(
+        1.0, float(p[0]), float(p[1]), float(p[2]), n, rng=rng
+    ),
     "ADS": lambda p, n, rng: simulate_ads(1.0, float(p[0]), float(p[1]), n, rng=rng),
 }
 
@@ -55,7 +64,7 @@ def main() -> None:
     names, tts = load_empirical()
     rng = np.random.default_rng(args.seed)
     result = {}
-    for cname, tt in zip(names, tts):
+    for cname, tt in zip(names, tts, strict=True):
         emp = colless_index(tt.seq)
         row = {"n_tips": tt.n_tips, "empirical_colless": emp}
         for m, sim in SIMS.items():
@@ -69,8 +78,11 @@ def main() -> None:
                 "interval_95": [lo, hi],
                 "passes": bool(lo <= emp <= hi),
             }
-            print(f"{cname} {m}: emp={emp:.4f} [{lo:.3f}, {hi:.3f}] pass={lo <= emp <= hi} "
-                  f"(ESS {row[m]['ess']:.0f}, {len(draws)} draws)", flush=True)
+            print(
+                f"{cname} {m}: emp={emp:.4f} [{lo:.3f}, {hi:.3f}] pass={lo <= emp <= hi} "
+                f"(ESS {row[m]['ess']:.0f}, {len(draws)} draws)",
+                flush=True,
+            )
         result[cname] = row
     args.out.write_text(json.dumps(result, indent=2))
     print(f"Wrote {args.out}")

@@ -185,7 +185,6 @@ def run_beta_benchmark(
     samples_per_tip: int = 1000,
     test_per_tip: int = 250,
     epochs: int = 60,
-    run_ref: bool = True,
 ) -> dict:
     """Beta-Bernoulli heterochronous benchmark on n in [3, 10]."""
     print(
@@ -221,7 +220,7 @@ def run_beta_benchmark(
     rows: list[dict] = [{"model": "ground_truth", "test_nll": round(gt_test_nll, 4)}]
 
     # Reference cell-level lexicographic transformers
-    ref_specs = [
+    for mt, kwargs in [
         (
             ModelType.XF_SHARED_SHARED_VT,
             {"d_model": 32, "num_heads": 4, "num_layers": 2, "dropout": 0.0},
@@ -230,8 +229,7 @@ def run_beta_benchmark(
             ModelType.XF_BINARY_VT,
             {"d_model": 32, "num_heads": 4, "num_layers": 2, "dropout": 0.0},
         ),
-    ]
-    for mt, kwargs in ref_specs if run_ref else []:
+    ]:
         r = _train_ref_cell_model(
             mt,
             kwargs,
@@ -489,11 +487,6 @@ def main() -> None:
         help="Skip training slow cell-level models on n<=50 B-cell datasets",
     )
     parser.add_argument(
-        "--skip-ref-beta",
-        action="store_true",
-        help="Skip training cell-level models on Beta-Bernoulli",
-    )
-    parser.add_argument(
         "--skip-ref-grapes",
         action="store_true",
         help="Skip training slow cell-level models on grape-bunch",
@@ -512,10 +505,8 @@ def main() -> None:
     all_results: list[dict] = []
 
     if "beta" in selected:
-        for a, b in ((1.0, 1.0), (10.0, 1.0)):
-            all_results.append(
-                run_beta_benchmark(a, b, device=device, run_ref=not args.skip_ref_beta)
-            )
+        all_results.append(run_beta_benchmark(1.0, 1.0, device=device))
+        all_results.append(run_beta_benchmark(10.0, 1.0, device=device))
 
     if "grapes" in selected:
         all_results.append(

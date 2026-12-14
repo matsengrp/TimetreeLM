@@ -32,6 +32,7 @@ packages = ["src/farmrats2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 markers = [
     "slow: tests that take longer to run (training or large-n sweeps)",
     "reference: tests that compare against the reference ../farmrats package",
