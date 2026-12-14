@@ -161,7 +161,9 @@ def _train_pointer(
 ) -> tuple[dict, FarmratsPointer]:
     model = FarmratsPointer(cfg)
     init_test_nll = evaluate_nll(model, test_seqs, device=train_cfg.device)
-    res = train_pointer_model(model, train_seqs, val_data=test_seqs, config=train_cfg)
+    # No validation set: the final-epoch model is scored on the test set, as for the
+    # cell-level baselines, so the test set never selects a checkpoint.
+    res = train_pointer_model(model, train_seqs, val_data=None, config=train_cfg)
     train_nll = evaluate_nll(model, train_seqs, device=train_cfg.device)
     test_nll = evaluate_nll(model, test_seqs, device=train_cfg.device)
     summary = {
@@ -170,9 +172,6 @@ def _train_pointer(
         "init_test_nll": round(init_test_nll, 4),
         "train_nll": round(train_nll, 4),
         "test_nll": round(test_nll, 4),
-        "best_val_nll": round(res.best_val_nll, 4)
-        if res.best_val_nll is not None
-        else None,
         "time_s": round(res.elapsed_seconds, 2),
     }
     return summary, model
@@ -186,6 +185,7 @@ def run_beta_benchmark(
     samples_per_tip: int = 1000,
     test_per_tip: int = 250,
     epochs: int = 60,
+    run_ref: bool = True,
 ) -> dict:
     """Beta-Bernoulli heterochronous benchmark on n in [3, 10]."""
     print(
@@ -221,7 +221,7 @@ def run_beta_benchmark(
     rows: list[dict] = [{"model": "ground_truth", "test_nll": round(gt_test_nll, 4)}]
 
     # Reference cell-level lexicographic transformers
-    for mt, kwargs in [
+    ref_specs = [
         (
             ModelType.XF_SHARED_SHARED_VT,
             {"d_model": 32, "num_heads": 4, "num_layers": 2, "dropout": 0.0},
@@ -230,7 +230,8 @@ def run_beta_benchmark(
             ModelType.XF_BINARY_VT,
             {"d_model": 32, "num_heads": 4, "num_layers": 2, "dropout": 0.0},
         ),
-    ]:
+    ]
+    for mt, kwargs in ref_specs if run_ref else []:
         r = _train_ref_cell_model(
             mt,
             kwargs,
@@ -488,6 +489,11 @@ def main() -> None:
         help="Skip training slow cell-level models on n<=50 B-cell datasets",
     )
     parser.add_argument(
+        "--skip-ref-beta",
+        action="store_true",
+        help="Skip training cell-level models on Beta-Bernoulli",
+    )
+    parser.add_argument(
         "--skip-ref-grapes",
         action="store_true",
         help="Skip training slow cell-level models on grape-bunch",
@@ -506,8 +512,10 @@ def main() -> None:
     all_results: list[dict] = []
 
     if "beta" in selected:
-        all_results.append(run_beta_benchmark(1.0, 1.0, device=device))
-        all_results.append(run_beta_benchmark(10.0, 1.0, device=device))
+        for a, b in ((1.0, 1.0), (10.0, 1.0)):
+            all_results.append(
+                run_beta_benchmark(a, b, device=device, run_ref=not args.skip_ref_beta)
+            )
 
     if "grapes" in selected:
         all_results.append(

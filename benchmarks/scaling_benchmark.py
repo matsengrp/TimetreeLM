@@ -132,12 +132,6 @@ def benchmark_cell_reference(
 ) -> dict:
     """Measure reference cell-level lexicographic transformer where it fits in memory."""
     seq_len_cell = (n_tips - 2) * (2 * n_tips - 1)
-    if n_tips > 60:
-        return {
-            "n_tips": n_tips,
-            "cell_seq_len": seq_len_cell,
-            "status": "skipped (O(n^4) attention exceeds workstation GPU VRAM)",
-        }
 
     try:
         with warnings.catch_warnings():
@@ -174,18 +168,29 @@ def benchmark_cell_reference(
     model.train()
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
-    for _ in range(2):
-        loss = -model(f_mats).mean()
-        loss.backward()
-        model.zero_grad(set_to_none=True)
-    _sync(device)
+    try:
+        for _ in range(2):
+            loss = -model(f_mats).mean()
+            loss.backward()
+            model.zero_grad(set_to_none=True)
+        _sync(device)
 
-    t0 = time.perf_counter()
-    for _ in range(n_iters):
-        loss = -model(f_mats).mean()
-        loss.backward()
-        model.zero_grad(set_to_none=True)
-    _sync(device)
+        t0 = time.perf_counter()
+        for _ in range(n_iters):
+            loss = -model(f_mats).mean()
+            loss.backward()
+            model.zero_grad(set_to_none=True)
+        _sync(device)
+    except torch.OutOfMemoryError:
+        peak = torch.cuda.max_memory_allocated(device) / (1024**2)
+        del model, f_mats
+        torch.cuda.empty_cache()
+        return {
+            "n_tips": n_tips,
+            "cell_seq_len": seq_len_cell,
+            "peak_mem_mb_before_oom": round(peak, 2),
+            "status": "out of memory",
+        }
     train_ms = (time.perf_counter() - t0) * 1000.0 / n_iters
     peak_mem_mb = (
         torch.cuda.max_memory_allocated(device) / (1024**2)
