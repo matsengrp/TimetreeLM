@@ -292,26 +292,35 @@ class ConditionalTimingDecoder(nn.Module):
             h = block(h, cond, batch.step_mask)
         return self.encoder_norm(h)
 
-    def forward_mixture_params(
+    def encode_condition_and_shape(
         self,
         batch: TimetreeBatch,
         theta: torch.Tensor,
         model_id: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-        """Return (log_pi, mu, sigma, u_tilde_target) in at least float32."""
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Compute timescale-independent (cond, h_shape) once for reuse across tau grids."""
         dtype = self.current_dtype()
         th = theta.to(dtype=dtype)
-        cond_th, tau = self._extract_cond_theta_and_tau(th)
+        cond_th, _ = self._extract_cond_theta_and_tau(th)
         log_n = torch.log(batch.n_tips.to(dtype=dtype))
         cond = self.cond_encoder(cond_th, log_n, model_id=model_id)
-
         h_shape = self.encode_shape(batch, cond)
+        return cond, h_shape
 
-        # Exact normalized log-waiting times u_tilde_i = log(N_{i-1} * Delta t_i / tau).
+    def _decode_mixture_params(
+        self,
+        batch: TimetreeBatch,
+        cond: torch.Tensor,
+        h_shape: torch.Tensor,
+        tau: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Run causal timing decoder given precomputed (cond, h_shape) and timescale tau."""
+        dtype = h_shape.dtype
         wt = batch.waiting_times.to(dtype=dtype)
         n_open = batch.n_open_before.to(dtype=dtype)
         if tau is not None:
-            wt_scaled = wt / tau.unsqueeze(1)
+            tau_d = tau.to(device=wt.device, dtype=dtype)
+            wt_scaled = wt / tau_d.unsqueeze(1)
         else:
             wt_scaled = wt
         u_tilde = torch.log(n_open * wt_scaled)
@@ -349,11 +358,62 @@ class ConditionalTimingDecoder(nn.Module):
         n_open_f = batch.n_open_before.to(dtype=out_dtype)
         if tau is not None:
             u_target = torch.log(n_open_f * wt_f) - torch.log(
-                tau.to(dtype=out_dtype)
+                tau.to(device=wt.device, dtype=out_dtype)
             ).unsqueeze(1)
         else:
             u_target = torch.log(n_open_f * wt_f)
         return log_pi, mu, sigma, u_target
+
+    def forward_mixture_params(
+        self,
+        batch: TimetreeBatch,
+        theta: torch.Tensor,
+        model_id: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Return (log_pi, mu, sigma, u_tilde_target) in at least float32."""
+        dtype = self.current_dtype()
+        th = theta.to(dtype=dtype)
+        _, tau = self._extract_cond_theta_and_tau(th)
+        cond, h_shape = self.encode_condition_and_shape(batch, th, model_id=model_id)
+        return self._decode_mixture_params(batch, cond, h_shape, tau)
+
+    def _mixture_step_log_probs(
+        self,
+        batch: TimetreeBatch,
+        log_pi: torch.Tensor,
+        mu: torch.Tensor,
+        sigma: torch.Tensor,
+        u_target: torch.Tensor,
+    ) -> torch.Tensor:
+        out_dtype = log_pi.dtype
+        diff = (u_target.unsqueeze(-1) - mu) / sigma
+        comp_lp = log_pi - 0.5 * _LOG_TWO_PI - torch.log(sigma) - 0.5 * (diff * diff)
+        u_lp = torch.logsumexp(comp_lp, dim=-1)  # (B, T)
+        # Exact Jacobian: d(u_tilde_i) / d(Delta t_i) = 1 / Delta t_i.
+        step_lp = u_lp - torch.log(batch.waiting_times.to(dtype=out_dtype))
+        return torch.where(batch.step_mask, step_lp, torch.zeros_like(step_lp))
+
+    def step_log_probs_from_encoded(
+        self,
+        batch: TimetreeBatch,
+        cond: torch.Tensor,
+        h_shape: torch.Tensor,
+        tau: torch.Tensor | None,
+    ) -> torch.Tensor:
+        """Per-step timing log-densities using precomputed (cond, h_shape)."""
+        log_pi, mu, sigma, u_target = self._decode_mixture_params(
+            batch, cond, h_shape, tau
+        )
+        return self._mixture_step_log_probs(batch, log_pi, mu, sigma, u_target)
+
+    def forward_from_encoded(
+        self,
+        batch: TimetreeBatch,
+        cond: torch.Tensor,
+        h_shape: torch.Tensor,
+        tau: torch.Tensor | None,
+    ) -> torch.Tensor:
+        return self.step_log_probs_from_encoded(batch, cond, h_shape, tau).sum(dim=-1)
 
     def step_log_probs(
         self,
@@ -365,13 +425,7 @@ class ConditionalTimingDecoder(nn.Module):
         log_pi, mu, sigma, u_target = self.forward_mixture_params(
             batch, theta, model_id=model_id
         )
-        out_dtype = log_pi.dtype
-        diff = (u_target.unsqueeze(-1) - mu) / sigma
-        comp_lp = log_pi - 0.5 * _LOG_TWO_PI - torch.log(sigma) - 0.5 * (diff * diff)
-        u_lp = torch.logsumexp(comp_lp, dim=-1)  # (B, T)
-        # Exact Jacobian: d(u_tilde_i) / d(Delta t_i) = 1 / Delta t_i.
-        step_lp = u_lp - torch.log(batch.waiting_times.to(dtype=out_dtype))
-        return torch.where(batch.step_mask, step_lp, torch.zeros_like(step_lp))
+        return self._mixture_step_log_probs(batch, log_pi, mu, sigma, u_target)
 
     def forward(
         self,
@@ -515,6 +569,46 @@ class EnsembleTimingDecoder(nn.Module):
 
     def num_parameters(self) -> int:
         return sum(m.num_parameters() for m in self.members)
+
+    def encode_condition_and_shape(
+        self,
+        batch: TimetreeBatch,
+        theta: torch.Tensor,
+        model_id: torch.Tensor | None = None,
+    ) -> list[tuple[torch.Tensor, torch.Tensor]]:
+        """Precompute timescale-independent (cond, h_shape) per ensemble member."""
+        return [
+            m.encode_condition_and_shape(batch, theta, model_id=model_id)
+            for m in self.members
+        ]
+
+    def step_log_probs_from_encoded(
+        self,
+        batch: TimetreeBatch,
+        encoded: list[tuple[torch.Tensor, torch.Tensor]],
+        tau: torch.Tensor | None,
+    ) -> torch.Tensor:
+        if len(self.members) == 1:
+            c0, h0 = encoded[0]
+            return self.members[0].step_log_probs_from_encoded(batch, c0, h0, tau)
+        log_m = math.log(len(self.members))
+        stacked = torch.stack(
+            [
+                m.step_log_probs_from_encoded(batch, c, h, tau)
+                for m, (c, h) in zip(self.members, encoded, strict=True)
+            ],
+            dim=0,
+        )
+        ens_step = torch.logsumexp(stacked, dim=0) - log_m
+        return torch.where(batch.step_mask, ens_step, torch.zeros_like(ens_step))
+
+    def forward_from_encoded(
+        self,
+        batch: TimetreeBatch,
+        encoded: list[tuple[torch.Tensor, torch.Tensor]],
+        tau: torch.Tensor | None,
+    ) -> torch.Tensor:
+        return self.step_log_probs_from_encoded(batch, encoded, tau).sum(dim=-1)
 
     def step_log_probs(
         self,
