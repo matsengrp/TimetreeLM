@@ -1,7 +1,7 @@
 """Summarize per-clade refined bird posteriors against published ClaDS2 MCMC MAPs.
 
-Reads the refine_pooled_posteriors.py --per-clade outputs and reports, from each target's
-best-ESS fp32 stage: per-clade ClaDS posterior means, Pearson r against the Maliet ClaDS2
+Reads the refine_pooled_posteriors.py --only birds outputs and reports, from each target's
+final fp32 stage: per-clade ClaDS posterior means, Pearson r against the Maliet ClaDS2
 MAPs, MAP-to-MAP slopes on the in-prior clades, and per-clade model-selection counts.
 
     python -m benchmarks.summarize_perclade --refined a.json b.json --out perclade_summary.json
