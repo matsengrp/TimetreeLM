@@ -429,7 +429,7 @@ def merge_and_summarize(
         elif m == "BDEI":
             items = [
                 ("R_0", tgt["R_nought"].to_numpy(), post["mean"][sl, 0], post["ci_05"][sl, 0], post["ci_95"][sl, 0],
-                 {"BEAST2": fig3[m]["BEAST2"]["R0"].to_numpy(), "CNN_CBLV": fig3[m]["CNN_CBLV"]["R_nought"].to_numpy(), "FFNN_SS": fig3[m]["FFNN_SS"]["R_nought"].to_numpy()}),
+                 {"BEAST2": fig3[m]["BEAST2"]["R0"].to_numpy(), "CNN_CBLV": fig3[m]["CNN_CBLV"]["R_naught"].to_numpy(), "FFNN_SS": fig3[m]["FFNN_SS"]["R_naught"].to_numpy()}),
                 ("infectious_period", tgt["infectious_time"].to_numpy(), post["mean"][sl, 1], post["ci_05"][sl, 1], post["ci_95"][sl, 1],
                  {"BEAST2": fig3[m]["BEAST2"]["infectious_period"].to_numpy(), "CNN_CBLV": fig3[m]["CNN_CBLV"]["infectious_period"].to_numpy(), "FFNN_SS": fig3[m]["FFNN_SS"]["infectious_period"].to_numpy()}),
                 ("incubation_period", tgt["incubation_time"].to_numpy(), post["inc_p_mean"][sl], post["inc_p_ci05"][sl], post["inc_p_ci95"][sl],
@@ -477,7 +477,10 @@ def merge_and_summarize(
     b2_caches: dict[str, dict[str, Any]] = {}
     for m in MODEL_NAMES:
         merged_by_k: dict[str, dict[str, Any]] = {"K=1": {}, "K=5": {}, "K=20": {}}
-        shard_paths = sorted(cache_dir.glob(f"b2_{m}*.json"))
+        base_p = cache_dir / f"b2_{m}.json"
+        shard_paths = ([base_p] if base_p.exists() else []) + sorted(
+            cache_dir.glob(f"b2_{m}_*.json")
+        )
         if not shard_paths:
             raise FileNotFoundError(f"No b2_{m}*.json found in {cache_dir}")
         for sp in shard_paths:
