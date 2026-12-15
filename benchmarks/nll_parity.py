@@ -161,7 +161,9 @@ def _train_pointer(
 ) -> tuple[dict, FarmratsPointer]:
     model = FarmratsPointer(cfg)
     init_test_nll = evaluate_nll(model, test_seqs, device=train_cfg.device)
-    res = train_pointer_model(model, train_seqs, val_data=test_seqs, config=train_cfg)
+    # No validation set: the final-epoch model is scored on the test set, as for the
+    # cell-level baselines, so the test set never selects a checkpoint.
+    res = train_pointer_model(model, train_seqs, val_data=None, config=train_cfg)
     train_nll = evaluate_nll(model, train_seqs, device=train_cfg.device)
     test_nll = evaluate_nll(model, test_seqs, device=train_cfg.device)
     summary = {
@@ -170,9 +172,6 @@ def _train_pointer(
         "init_test_nll": round(init_test_nll, 4),
         "train_nll": round(train_nll, 4),
         "test_nll": round(test_nll, 4),
-        "best_val_nll": round(res.best_val_nll, 4)
-        if res.best_val_nll is not None
-        else None,
         "time_s": round(res.elapsed_seconds, 2),
     }
     return summary, model

@@ -583,24 +583,44 @@ def evaluate_macro_model_on_trees(
     seed: int = 0,
     shape_batch_size: int = 64,
     timing_batch_size: int = 128,
+    dimless_pts: np.ndarray | None = None,
+    amp: bool = True,
+    tau_adaptive: bool = False,
+    tau_coarse: int = 24,
+    tau_drop: float = 20.0,
 ) -> dict[str, Any]:
     """Evaluate per-tree shape-only AND scale-invariant full-timetree likelihoods.
 
     Uses a scale-invariant Jeffreys prior on log(tau) centered on each tree's Yule
     timescale tau_hat = H / log(n / 2), with identical log-width 2*tau_log_halfwidth
     across all 4 models so Bayes factors are exact and unit-invariant.
+
+    dimless_pts, when given, replaces the model's default Sobol grid; seed is then
+    unused.
+
+    The default integrates log tau with tau_grid Gauss-Legendre nodes over the whole
+    prior width. The peak in log tau has width about 1/sqrt(n), so for large trees
+    the nodes are too far apart (on a Yule likelihood, -10 to +1.4 nats per tree at
+    n = 674 with 24 nodes). With tau_adaptive, each dimensionless point is first
+    scored at tau_coarse evenly spaced log tau values; the window spans every one
+    within tau_drop nats of the best, padded by one spacing, and holds tau_grid
+    Gauss-Legendre nodes weighted by the window's share of the prior width. On a
+    Yule likelihood with 24 + 24 nodes the error is below 2e-5 nats for n <= 674.
     """
-    dimless_pts = _dimless_sobol_grid(model_name, seed=seed)
+    if dimless_pts is None:
+        dimless_pts = _dimless_sobol_grid(model_name, seed=seed)
     s_d, d_dim = dimless_pts.shape
+    hw = tau_log_halfwidth
     gl_x, gl_w = np.polynomial.legendre.leggauss(tau_grid)
-    log_tau_offsets = tau_log_halfwidth * gl_x  # [-hw, +hw]
-    tau_weights = 0.5 * gl_w  # normalized weights for Uniform(log_tau) over [-hw, +hw]
-    log_w_tau = np.log(tau_weights)
+    if not tau_adaptive:
+        # Same nodes for every point; normalized weights for Uniform(log tau) on [-hw, hw].
+        offsets = np.broadcast_to(hw * gl_x, (s_d, tau_grid))
+        log_w_tau = np.broadcast_to(np.log(0.5 * gl_w), (s_d, tau_grid))
     log_w_dimless = np.full(s_d, -math.log(s_d), dtype=np.float64)
 
     dev = timing_model.current_device()
     dtype = timing_model.current_dtype()
-    use_amp = dev.type == "cuda"
+    use_amp = amp and dev.type == "cuda"
     ctx = (
         torch.amp.autocast("cuda", dtype=torch.bfloat16)
         if use_amp
@@ -636,29 +656,38 @@ def evaluate_macro_model_on_trees(
         # 2. Timing log-likelihood over S_d x G_tau with tree-centered Jeffreys grid on log(tau).
         crown_h = float(np.sum(tt.waiting_times))
         tau_hat = crown_h / max(math.log(tt.n_tips / 2.0), 0.1)
-        tau_nodes = tau_hat * np.exp(log_tau_offsets)  # (G_tau,)
-
-        n_joint = s_d * tau_grid
-        th_full = np.empty((n_joint, d_dim + 1), dtype=np.float64)
-        th_full[:, :d_dim] = np.repeat(dimless_pts, tau_grid, axis=0)
-        th_full[:, d_dim] = np.tile(tau_nodes, s_d)
-
         t_ex = prepare_timetree_example(
             tt, include_root_stem=False, depth_norm=timing_model.config.depth_norm
         )
-        t_ll_flat = np.empty(n_joint, dtype=np.float64)
-        for start in range(0, n_joint, timing_batch_size):
-            end = min(start + timing_batch_size, n_joint)
-            chunk = end - start
-            t_batch = collate_timetrees([t_ex] * chunk, dtype=dtype).to(dev)
-            th_t = torch.tensor(th_full[start:end], device=dev, dtype=dtype)
-            with ctx:
-                lp = timing_model(t_batch, th_t).float()
-            t_ll_flat[start:end] = lp.cpu().numpy()
 
-        t_ll_mat = t_ll_flat.reshape(s_d, tau_grid)
+        def timing_ll(offs: np.ndarray, t_ex=t_ex, tau_hat=tau_hat) -> np.ndarray:
+            """Timing log-likelihood at log(tau / tau_hat) = offs[p, g] for point p."""
+            g = offs.shape[1]
+            th = np.empty((s_d * g, d_dim + 1), dtype=np.float64)
+            th[:, :d_dim] = np.repeat(dimless_pts, g, axis=0)
+            th[:, d_dim] = tau_hat * np.exp(offs.reshape(-1))
+            out = np.empty(s_d * g, dtype=np.float64)
+            for start in range(0, s_d * g, timing_batch_size):
+                end = min(start + timing_batch_size, s_d * g)
+                t_batch = collate_timetrees([t_ex] * (end - start), dtype=dtype).to(dev)
+                th_t = torch.tensor(th[start:end], device=dev, dtype=dtype)
+                with ctx:
+                    out[start:end] = timing_model(t_batch, th_t).float().cpu().numpy()
+            return out.reshape(s_d, g)
+
+        if tau_adaptive:
+            h = 2.0 * hw / tau_coarse
+            coarse = -hw + h * (np.arange(tau_coarse) + 0.5)
+            c_ll = timing_ll(np.broadcast_to(coarse, (s_d, tau_coarse)))
+            kept = c_ll >= c_ll.max(axis=1, keepdims=True) - tau_drop
+            a = np.maximum(np.where(kept, coarse, np.inf).min(axis=1) - h, -hw)
+            b = np.minimum(np.where(kept, coarse, -np.inf).max(axis=1) + h, hw)
+            half = 0.5 * (b - a)[:, None]
+            offsets = 0.5 * (a + b)[:, None] + half * gl_x[None, :]
+            log_w_tau = np.log(half * gl_w[None, :] / (2.0 * hw))
+        t_ll_mat = timing_ll(offsets)
         # Integrate out tau_k with Jeffreys weights for each dimensionless point:
-        lw_mat = t_ll_mat + log_w_tau[None, :]
+        lw_mat = t_ll_mat + log_w_tau
         max_row = np.max(lw_mat, axis=1, keepdims=True)
         timing_marg_ll[k_idx] = max_row[:, 0] + np.log(
             np.sum(np.exp(lw_mat - max_row), axis=1)
@@ -666,15 +695,12 @@ def evaluate_macro_model_on_trees(
 
         # Posterior over lam0 = 1 / tau for this tree (marginalizing dimless_pts):
         joint_lw = (
-            shape_ll[k_idx, :, None]
-            + t_ll_mat
-            + log_w_dimless[:, None]
-            + log_w_tau[None, :]
+            shape_ll[k_idx, :, None] + t_ll_mat + log_w_dimless[:, None] + log_w_tau
         ).reshape(-1)
         m_j = float(np.max(joint_lw))
         w_j = np.exp(joint_lw - m_j)
         w_j /= float(np.sum(w_j))
-        lam0_vals = 1.0 / th_full[:, d_dim]
+        lam0_vals = (1.0 / (tau_hat * np.exp(offsets))).reshape(-1)
         lam0_post_mean[k_idx] = float(np.sum(w_j * lam0_vals))
         lam0_post_ci05[k_idx] = _weighted_quantile(lam0_vals, w_j, 0.05)
         lam0_post_ci95[k_idx] = _weighted_quantile(lam0_vals, w_j, 0.95)
