@@ -169,29 +169,35 @@ def run_b2_model(
     cache_dir: Path,
     *,
     k_values: tuple[int, ...] = (1, 5, 20),
+    group_start: int = 0,
+    group_end: int | None = None,
+    shard_tag: str = "",
     n_groups_per_model: int = 20,
     data_seed: int = 2803,
-    tau_coarse: int = 24,
-    tau_grid: int = 24,
+    tau_coarse: int = 16,
+    tau_grid: int = 16,
     log_drop: float = 15.0,
     seed_base: int = 303,
-    save_every: int = 4,
+    save_every: int = 2,
 ) -> dict[str, Any]:
-    """Evaluate one model across all 60 multi-K groups for K in {1, 5, 20} incrementally."""
+    """Evaluate one model across multi-K groups incrementally (supports K/group sharding)."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-    out_path = cache_dir / f"b2_{model_name}.json"
-    k_max = max(k_values)
-    pkl_path = track_a_dir / f"multi_k_data_g{n_groups_per_model}_k{k_max}_s{data_seed}.pkl"
+    suffix = f"_{shard_tag}" if shard_tag else ""
+    out_path = cache_dir / f"b2_{model_name}{suffix}.json"
+    pkl_path = track_a_dir / f"multi_k_data_g{n_groups_per_model}_k20_s{data_seed}.pkl"
     with open(pkl_path, "rb") as f:
         groups = pickle.load(f)
+    g_lo = max(0, int(group_start))
+    g_hi = len(groups) if group_end is None else min(len(groups), int(group_end))
+    target_indices = list(range(g_lo, g_hi))
 
     m_idx = MODEL_NAMES.index(model_name)
     if out_path.exists():
         data = json.loads(out_path.read_text())
         by_k: dict[str, dict[str, Any]] = data.get("by_K", {})
         print(
-            f"[B2 {model_name}] Resuming cache: "
-            + ", ".join(f"{kk}:{len(vv)}/{len(groups)}" for kk, vv in by_k.items()),
+            f"[B2 {model_name}{suffix}] Resuming cache: "
+            + ", ".join(f"{kk}:{len(vv)}/{len(target_indices)}" for kk, vv in by_k.items()),
             flush=True,
         )
     else:
@@ -204,7 +210,8 @@ def run_b2_model(
         stage_counts = DEFAULT_STAGE_COUNTS["single" if k == 1 else "pooled"][model_name]
         done_now = 0
         t_k = time.perf_counter()
-        for g_idx, grp in enumerate(groups):
+        for pos, g_idx in enumerate(target_indices):
+            grp = groups[g_idx]
             g_key = str(g_idx)
             if g_key in by_k[k_key]:
                 continue
@@ -225,12 +232,14 @@ def run_b2_model(
             )
             by_k[k_key][g_key] = res
             done_now += 1
-            if done_now % save_every == 0 or g_idx == len(groups) - 1:
+            if done_now % save_every == 0 or pos == len(target_indices) - 1:
                 ess_v = [r["ess"] for r in by_k[k_key].values()]
                 wm_v = [r["wall_mass"] for r in by_k[k_key].values()]
                 out_obj = {
                     "model": model_name,
                     "task": "b2",
+                    "shard_tag": shard_tag,
+                    "group_range": [g_lo, g_hi],
                     "k_values": list(k_values),
                     "tau_coarse": tau_coarse,
                     "tau_grid": tau_grid,
@@ -240,9 +249,10 @@ def run_b2_model(
                 }
                 out_path.write_text(json.dumps(out_obj, indent=2))
                 rate = (time.perf_counter() - t_k) / max(1, done_now)
-                rem = rate * (len(groups) - len(by_k[k_key]))
+                done_in_slice = sum(1 for i in target_indices if str(i) in by_k[k_key])
+                rem = rate * (len(target_indices) - done_in_slice)
                 print(
-                    f"  [B2 {model_name} {k_key:4s}] {len(by_k[k_key]):2d}/{len(groups)} | "
+                    f"  [B2 {model_name}{suffix} {k_key:4s}] {done_in_slice:2d}/{len(target_indices)} | "
                     f"{rate:.1f}s/grp (rem ~{rem/60:.1f}m) | "
                     f"minESS={min(ess_v):.1f} medESS={np.median(ess_v):.1f} maxWM={max(wm_v):.4f}",
                     flush=True,
@@ -323,14 +333,14 @@ def run_seed_check_model(
                 ),
             }
             rows.append(row)
+            report["checks"][k_key] = rows
+            out_path.write_text(json.dumps(report, indent=2))
             print(
                 f"  [SeedCheck {model_name} {k_key:4s} g={g_idx:2d}] "
                 f"|dlogZ|={dlogz:.4f} max_ci_diff={max(d_lo, d_hi)*100:.2f}% "
                 f"ESS=({r1['ess']:.1f}, {r2['ess']:.1f}) pass={row['pass']}",
                 flush=True,
             )
-        report["checks"][k_key] = rows
-        out_path.write_text(json.dumps(report, indent=2))
     return report
 
 
@@ -463,8 +473,18 @@ def merge_and_summarize(
         "integrator_diagnostics": b1_diagnostics,
     }
 
-    # --- Merge B2 ---
-    b2_caches = {m: json.loads((cache_dir / f"b2_{m}.json").read_text()) for m in MODEL_NAMES}
+    # --- Merge B2 (combines base b2_{m}.json and any b2_{m}_*.json shards) ---
+    b2_caches: dict[str, dict[str, Any]] = {}
+    for m in MODEL_NAMES:
+        merged_by_k: dict[str, dict[str, Any]] = {"K=1": {}, "K=5": {}, "K=20": {}}
+        shard_paths = sorted(cache_dir.glob(f"b2_{m}*.json"))
+        if not shard_paths:
+            raise FileNotFoundError(f"No b2_{m}*.json found in {cache_dir}")
+        for sp in shard_paths:
+            d_sh = json.loads(sp.read_text())
+            for kk, vv in d_sh.get("by_K", {}).items():
+                merged_by_k.setdefault(kk, {}).update(vv)
+        b2_caches[m] = {"by_K": merged_by_k}
     with open(track_a_dir / "multi_k_data_g20_k20_s2803.pkl", "rb") as f:
         groups = pickle.load(f)
     with open(track_a_dir / "multi_k_phylodeep_live.pkl", "rb") as f:
@@ -601,6 +621,10 @@ def main() -> None:
     parser.add_argument("--old-summary", type=Path, default=None)
     parser.add_argument("--out-summary", type=Path, default=Path("results/track_b_refined/track_b_summary.json"))
     parser.add_argument("--n-ensemble", type=int, default=5)
+    parser.add_argument("--k-values", type=int, nargs="+", default=[1, 5, 20])
+    parser.add_argument("--group-start", type=int, default=0)
+    parser.add_argument("--group-end", type=int, default=None)
+    parser.add_argument("--shard-tag", type=str, default="")
     parser.add_argument("--tau-coarse", type=int, default=16)
     parser.add_argument("--tau-grid", type=int, default=16)
     parser.add_argument("--log-drop", type=float, default=15.0)
@@ -639,6 +663,10 @@ def main() -> None:
             joint_m,
             args.track_a_dir,
             args.cache_dir,
+            k_values=tuple(args.k_values),
+            group_start=args.group_start,
+            group_end=args.group_end,
+            shard_tag=args.shard_tag,
             tau_coarse=args.tau_coarse,
             tau_grid=args.tau_grid,
             log_drop=args.log_drop,
