@@ -561,11 +561,20 @@ def test_defensive_student_t_3d_curved_ridge():
         "BDSS", eval_fn, stage_counts=(256, 256, 512), seed=101, use_student_t_final=False
     )
 
-    assert r_st1["stages"][-1]["proposal"] == "defensive_student_t5"
+    assert r_st1["stages"][-1]["proposal"] == "defensive_qmc_student_t5"
     assert abs(r_st1["log_evidence"] - ref_log_z) <= 0.05, (
         f"Student-t5 |dlogZ|={abs(r_st1['log_evidence'] - ref_log_z):.4f}"
     )
-    assert abs(r_st1["log_evidence"] - r_st2["log_evidence"]) <= 0.06
+    assert abs(r_st1["log_evidence"] - r_st2["log_evidence"]) <= 0.05
+    widths_3d = np.maximum(np.array(r_st1["ci_95"]) - np.array(r_st1["ci_05"]), 1e-6)
+    d_lo_3d = float(np.max(np.abs(np.array(r_st1["ci_05"]) - np.array(r_st2["ci_05"])) / widths_3d))
+    d_hi_3d = float(np.max(np.abs(np.array(r_st1["ci_95"]) - np.array(r_st2["ci_95"])) / widths_3d))
+    print(
+        f"  [3D Curved Ridge QMC] |dlogZ_ref|={abs(r_st1['log_evidence'] - ref_log_z):.4f} "
+        f"|dlogZ_2seed|={abs(r_st1['log_evidence'] - r_st2['log_evidence']):.4f} "
+        f"max_ci_diff={100*max(d_lo_3d, d_hi_3d):.2f}% ESS={r_st1['ess']:.1f} (vs unif {r_unif['ess']:.1f})"
+    )
+    assert max(d_lo_3d, d_hi_3d) <= 0.05, f"2-seed CI diff {100*max(d_lo_3d, d_hi_3d):.2f}% > 5%"
     assert r_st1["ess"] >= 150.0, f"Expected ESS >= 150, got {r_st1['ess']:.1f}"
     assert r_st1["ess"] > 2.0 * r_unif["ess"], (
         f"Expected >2x ESS over uniform box: got {r_st1['ess']:.1f} vs {r_unif['ess']:.1f}"
