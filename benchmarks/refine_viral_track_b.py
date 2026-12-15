@@ -124,13 +124,9 @@ def run_b1_model(
         )
         res = refine_viral_group_posterior(
             model_name,
-            lambda pts, tau_search_bounds=None, _ev=ev: _ev.evaluate_adaptive_tau(
-                pts,
-                tau_search_bounds=tau_search_bounds,
-                tau_coarse=tau_coarse,
-                tau_grid=tau_grid,
-            ),
+            ev.evaluate_adaptive_tau,
             stage_counts=stage_counts,
+            stage_tau_schedule=((24, 12), (16, 12), (tau_coarse, tau_grid)),
             log_drop=log_drop,
             seed=seed_base + 1000 * m_idx + i,
         )
@@ -221,13 +217,9 @@ def run_b2_model(
             ev = NeuralViralGroupEvaluator(joint_model, tts_k, sp_k, amp=False)
             res = refine_viral_group_posterior(
                 model_name,
-                lambda pts, tau_search_bounds=None, _ev=ev: _ev.evaluate_adaptive_tau(
-                    pts,
-                    tau_search_bounds=tau_search_bounds,
-                    tau_coarse=tau_coarse,
-                    tau_grid=tau_grid,
-                ),
+                ev.evaluate_adaptive_tau,
                 stage_counts=stage_counts,
+                stage_tau_schedule=((24, 12), (16, 12), (tau_coarse, tau_grid)),
                 log_drop=log_drop,
                 seed=seed_base + 10000 * m_idx + 100 * k + g_idx,
             )
@@ -293,27 +285,20 @@ def run_seed_check_model(
             ev = NeuralViralGroupEvaluator(
                 joint_model, tts_k, np.full(k, rho, dtype=np.float64), amp=False
             )
+            sched = ((24, 12), (16, 12), (tau_coarse, tau_grid))
             r1 = refine_viral_group_posterior(
                 model_name,
-                lambda pts, tau_search_bounds=None, _ev=ev: _ev.evaluate_adaptive_tau(
-                    pts,
-                    tau_search_bounds=tau_search_bounds,
-                    tau_coarse=tau_coarse,
-                    tau_grid=tau_grid,
-                ),
+                ev.evaluate_adaptive_tau,
                 stage_counts=stage_counts,
+                stage_tau_schedule=sched,
                 log_drop=log_drop,
                 seed=7001 + 100 * k + g_idx,
             )
             r2 = refine_viral_group_posterior(
                 model_name,
-                lambda pts, tau_search_bounds=None, _ev=ev: _ev.evaluate_adaptive_tau(
-                    pts,
-                    tau_search_bounds=tau_search_bounds,
-                    tau_coarse=tau_coarse,
-                    tau_grid=tau_grid,
-                ),
+                ev.evaluate_adaptive_tau,
                 stage_counts=stage_counts,
+                stage_tau_schedule=sched,
                 log_drop=log_drop,
                 seed=9001 + 100 * k + g_idx,
             )
@@ -616,8 +601,8 @@ def main() -> None:
     parser.add_argument("--old-summary", type=Path, default=None)
     parser.add_argument("--out-summary", type=Path, default=Path("results/track_b_refined/track_b_summary.json"))
     parser.add_argument("--n-ensemble", type=int, default=5)
-    parser.add_argument("--tau-coarse", type=int, default=24)
-    parser.add_argument("--tau-grid", type=int, default=24)
+    parser.add_argument("--tau-coarse", type=int, default=16)
+    parser.add_argument("--tau-grid", type=int, default=16)
     parser.add_argument("--log-drop", type=float, default=15.0)
     args = parser.parse_args()
 

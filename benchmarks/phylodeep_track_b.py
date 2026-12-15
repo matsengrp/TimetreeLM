@@ -704,13 +704,9 @@ def run_experiment_b1_fig3(
                 )
                 s = refine_viral_group_posterior(
                     m_name,
-                    lambda pts, tau_search_bounds=None, _ev=ev: _ev.evaluate_adaptive_tau(
-                        pts,
-                        tau_search_bounds=tau_search_bounds,
-                        tau_coarse=tau_coarse,
-                        tau_grid=tau_grid,
-                    ),
+                    ev.evaluate_adaptive_tau,
                     stage_counts=stage_counts,
+                    stage_tau_schedule=((24, 12), (16, 12), (min(tau_coarse, 16), min(tau_grid, 16))),
                     seed=42 + 1000 * m_idx + i,
                 )
                 log_ev[i, m_idx] = s["log_evidence"]
@@ -1071,13 +1067,9 @@ def run_experiment_b2_multi_k(
                     )
                     s = refine_viral_group_posterior(
                         m_name,
-                        lambda pts, tau_search_bounds=None, _ev=ev: _ev.evaluate_adaptive_tau(
-                            pts,
-                            tau_search_bounds=tau_search_bounds,
-                            tau_coarse=tau_coarse,
-                            tau_grid=tau_grid,
-                        ),
+                        ev.evaluate_adaptive_tau,
                         stage_counts=stage_counts,
+                        stage_tau_schedule=((24, 12), (16, 12), (min(tau_coarse, 16), min(tau_grid, 16))),
                         seed=303 + 10000 * m_idx + 100 * k + g_idx,
                     )
                     posts_m.append(s)

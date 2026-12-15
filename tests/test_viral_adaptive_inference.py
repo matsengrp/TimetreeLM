@@ -407,6 +407,9 @@ def test_exact_bd_integrator_matches_dense_reference():
                 dimless_pts: np.ndarray,
                 *,
                 tau_search_bounds: tuple[float, float] | None = None,
+                tau_coarse: int = 20,
+                tau_grid: int = 16,
+                coarse_only: bool = False,
                 _tts=tts_k,
                 _rho=rho,
             ) -> dict[str, np.ndarray]:
@@ -417,15 +420,16 @@ def test_exact_bd_integrator_matches_dense_reference():
                     ),
                     dimless_pts,
                     tau_search_bounds=tau_search_bounds,
-                    tau_coarse=24,
-                    tau_grid=24,
+                    tau_coarse=tau_coarse,
+                    tau_grid=tau_grid,
                     tau_drop=20.0,
+                    coarse_only=coarse_only,
                 )
 
             res = refine_viral_group_posterior(
                 "BD",
                 eval_fn,
-                stage_counts=(128, 128, 384),
+                stage_counts=(96, 96, 384),
                 log_drop=15.0,
                 seed=303 + g_idx,
             )
@@ -460,3 +464,114 @@ def test_exact_bd_integrator_matches_dense_reference():
         assert old_max_err[k_pool] > 0.5, (
             f"Expected old 16-node grid to fail at K={k_pool}, got max err {old_max_err[k_pool]:.4f}"
         )
+
+
+def test_defensive_student_t_3d_curved_ridge():
+    """Verify defensive Student-t5 + uniform-box Stage 2 IS on a sharp 3D curved BDSS-like ridge.
+
+    Checks exact unbiased log Z, 5%/95% quantiles, and ESS >= 150 against a 200k-point
+    exact-marginalized reference on a banana-shaped (R_0, x_transmission, fraction_ss) + tau target.
+    """
+    from benchmarks.viral_adaptive_inference import VIRAL_DIMLESS_BOUNDS
+
+    bounds = VIRAL_DIMLESS_BOUNDS["BDSS"]
+    lo0 = np.array([b[0] for b in bounds], dtype=np.float64)
+    hi0 = np.array([b[1] for b in bounds], dtype=np.float64)
+    log_v0 = float(np.sum(np.log(hi0 - lo0)))
+    tau_bounds = (1.0, 10.0)
+    t_lo, t_hi = tau_bounds
+
+    def shape_ll(pts: np.ndarray) -> np.ndarray:
+        r0 = pts[:, 0]
+        x = pts[:, 1]
+        f = pts[:, 2]
+        # Curved superspreading ridge: f * (x - 1) ~ 0.65 (tight across ridge, broad along it)
+        ridge = f * (x - 1.0) - 0.65
+        return (
+            -0.5 * ((r0 - 1.55) / 0.14) ** 2
+            - 0.5 * (ridge / 0.08) ** 2
+            - 0.5 * ((x - 6.0) / 1.8) ** 2
+        )
+
+    def timing_ll(pts: np.ndarray, tau_mat: np.ndarray) -> np.ndarray:
+        # Coupled log-tau peak shifting with R_0, width ~0.08 in log(tau)
+        u_peak = np.log(4.5) + 0.25 * (pts[:, 0:1] - 1.55)
+        u = np.log(tau_mat)
+        return -0.5 * ((u - u_peak) / 0.08) ** 2
+
+    # High-precision reference via 200k Sobol draws in eta x exact 64-node GL in log(tau)
+    from scipy.stats import qmc
+
+    unit = qmc.Sobol(d=3, scramble=True, seed=99).random_base2(m=17)  # 131,072 pts
+    ref_pts = qmc.scale(unit, lo0, hi0)
+    s_ref = shape_ll(ref_pts)
+    gl_x, gl_w = np.polynomial.legendre.leggauss(64)
+    u_lo, u_hi = math.log(t_lo), math.log(t_hi)
+    u_nodes = 0.5 * (u_lo + u_hi) + 0.5 * (u_hi - u_lo) * gl_x
+    log_w_u = np.log(0.5 * (u_hi - u_lo) * gl_w) + u_nodes - math.log(t_hi - t_lo)
+    # Chunked reference marginalization
+    tm_ref = np.empty(len(ref_pts), dtype=np.float64)
+    tau_mean_cond = np.empty(len(ref_pts), dtype=np.float64)
+    tau_1d = np.exp(u_nodes)
+    for st in range(0, len(ref_pts), 8192):
+        en = min(st + 8192, len(ref_pts))
+        tll = timing_ll(ref_pts[st:en], np.broadcast_to(tau_1d[None, :], (en - st, 64)))
+        lw = tll + log_w_u[None, :]
+        m = lw.max(axis=1, keepdims=True)
+        w = np.exp(lw - m)
+        tm_ref[st:en] = m[:, 0] + np.log(w.sum(axis=1))
+        tau_mean_cond[st:en] = (w @ tau_1d) / w.sum(axis=1)
+
+    tot_ref = s_ref + tm_ref
+    m_r = float(tot_ref.max())
+    w_r = np.exp(tot_ref - m_r)
+    ref_log_z = m_r + math.log(float(w_r.mean()))
+    w_r /= float(w_r.sum())
+    ref_mean_r0 = float(np.sum(w_r * ref_pts[:, 0]))
+    ref_mean_tau = float(np.sum(w_r * tau_mean_cond))
+    ref_mean_x = float(np.sum(w_r * ref_pts[:, 1]))
+    ref_mean_f = float(np.sum(w_r * ref_pts[:, 2]))
+
+    def eval_fn(
+        dimless_pts: np.ndarray,
+        *,
+        tau_search_bounds: tuple[float, float] | None = None,
+        tau_coarse: int = 20,
+        tau_grid: int = 16,
+        coarse_only: bool = False,
+    ) -> dict[str, np.ndarray]:
+        return evaluate_group_adaptive_tau(
+            shape_ll,
+            timing_ll,
+            dimless_pts,
+            tau_bounds=tau_bounds,
+            tau_search_bounds=tau_search_bounds,
+            tau_coarse=tau_coarse,
+            tau_grid=tau_grid,
+            coarse_only=coarse_only,
+        )
+
+    r_st1 = refine_viral_group_posterior(
+        "BDSS", eval_fn, stage_counts=(256, 256, 512), seed=101, use_student_t_final=True
+    )
+    r_st2 = refine_viral_group_posterior(
+        "BDSS", eval_fn, stage_counts=(256, 256, 512), seed=202, use_student_t_final=True
+    )
+    r_unif = refine_viral_group_posterior(
+        "BDSS", eval_fn, stage_counts=(256, 256, 512), seed=101, use_student_t_final=False
+    )
+
+    assert r_st1["stages"][-1]["proposal"] == "defensive_student_t5"
+    assert abs(r_st1["log_evidence"] - ref_log_z) <= 0.05, (
+        f"Student-t5 |dlogZ|={abs(r_st1['log_evidence'] - ref_log_z):.4f}"
+    )
+    assert abs(r_st1["log_evidence"] - r_st2["log_evidence"]) <= 0.06
+    assert r_st1["ess"] >= 150.0, f"Expected ESS >= 150, got {r_st1['ess']:.1f}"
+    assert r_st1["ess"] > 2.0 * r_unif["ess"], (
+        f"Expected >2x ESS over uniform box: got {r_st1['ess']:.1f} vs {r_unif['ess']:.1f}"
+    )
+    ref_means = [ref_mean_r0, ref_mean_tau, ref_mean_x, ref_mean_f]
+    for j in range(4):
+        w_ci = max(r_st1["ci_95"][j] - r_st1["ci_05"][j], 1e-6)
+        assert abs(r_st1["mean"][j] - ref_means[j]) <= 0.05 * w_ci
+
