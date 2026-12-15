@@ -1,0 +1,713 @@
+"""Unified fp32 pooled adaptive-tau and Sobol box-refinement inference for viral models.
+
+Implements matsengrp/farmrats2#2, bringing Track B (B1 single trees, B2 multi-K pooling,
+and empirical viral trees such as Zurich HIV-1) onto the same adaptive-tau + box-refinement
+paradigm introduced for macroevolution in matsengrp/farmrats2#1:
+
+1. At every dimensionless parameter point eta, integrate out the shared infectious period
+   tau = 1 / gamma in u = log(tau) on [log(tau_lo), log(tau_hi)] under the exact
+   Uniform(tau_lo, tau_hi) prior (density e^u / (tau_hi - tau_lo) in u):
+   - Coarse scan of tau_coarse evenly spaced log-tau nodes on the group's SUMMED
+     timing log-likelihood plus log-Jacobian u;
+   - Window [a, b] spanning every coarse node within tau_drop nats of the peak,
+     padded by one coarse spacing h and clamped to [log(tau_lo), log(tau_hi)];
+   - tau_grid Gauss-Legendre nodes on [a, b] carrying exact log-weights
+     log((b - a)/2 * w_g) + u_g - log(tau_hi - tau_lo).
+2. Refine the posterior over dimensionless eta in three Sobol stages (dense -> local -> final),
+   all evaluated in float32 (amp=False), applying the exact log(V / V0) volume correction
+   and recording wall_mass and ESS at every stage.
+3. Extract posterior moments and quantiles of all parameters (eta, tau, and derived BDEI
+   incubation_period = inc_ratio * tau) directly from the normalized joint weights of the
+   final stage's (eta_s, tau_{s,g}) pairs.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import math
+from typing import Any, Callable
+
+import numpy as np
+import torch
+from scipy.stats import qmc
+
+from farmrats2.phylodynamics import (
+    PHYLODEEP_FRACTION_SS_BOUNDS,
+    PHYLODEEP_INCUBATION_RATIO_BOUNDS,
+    PHYLODEEP_INFECTIOUS_PERIOD_BOUNDS,
+    PHYLODEEP_R0_BOUNDS,
+    PHYLODEEP_X_TRANSMISSION_BOUNDS,
+)
+from farmrats2.timetree import Timetree, collate_timetrees, prepare_timetree_example
+from farmrats2.timetree_model import (
+    ConditionalTimingDecoder,
+    EnsembleTimingDecoder,
+    ShapeFirstTimetreeModel,
+)
+from farmrats2.tokenizer import collate_events, prepare_event_example
+
+VIRAL_DIMLESS_BOUNDS: dict[str, tuple[tuple[float, float], ...]] = {
+    "BD": (PHYLODEEP_R0_BOUNDS,),
+    "BDEI": (PHYLODEEP_R0_BOUNDS, PHYLODEEP_INCUBATION_RATIO_BOUNDS),
+    "BDSS": (
+        PHYLODEEP_R0_BOUNDS,
+        PHYLODEEP_X_TRANSMISSION_BOUNDS,
+        PHYLODEEP_FRACTION_SS_BOUNDS,
+    ),
+}
+
+VIRAL_ALL_FREE_NAMES: dict[str, tuple[str, ...]] = {
+    "BD": ("R_0", "infectious_period"),
+    "BDEI": ("R_0", "infectious_period", "inc_ratio"),
+    "BDSS": ("R_0", "infectious_period", "x_transmission", "fraction_ss"),
+}
+
+VIRAL_DIMLESS_NAMES: dict[str, tuple[str, ...]] = {
+    "BD": ("R_0",),
+    "BDEI": ("R_0", "inc_ratio"),
+    "BDSS": ("R_0", "x_transmission", "fraction_ss"),
+}
+
+# Default stage sizes (n_dense, n_local, n_final) tuned for ESS >= 100 across d=1,2,3.
+DEFAULT_STAGE_COUNTS: dict[str, dict[str, tuple[int, int, int]]] = {
+    "single": {
+        "BD": (64, 64, 384),
+        "BDEI": (256, 256, 1024),
+        "BDSS": (512, 512, 2048),
+    },
+    "pooled": {
+        "BD": (128, 128, 384),
+        "BDEI": (512, 256, 1280),
+        "BDSS": (1024, 512, 3072),
+    },
+}
+
+# Stage-specific (tau_coarse, tau_grid) schedule: dense locates the rough box & tau bracket,
+# local/final run on the zoomed tau search bracket with fine resolution.
+DEFAULT_STAGE_TAU_SCHEDULE: tuple[tuple[int, int], tuple[int, int], tuple[int, int]] = (
+    (24, 16),
+    (16, 16),
+    (16, 24),
+)
+
+
+def sobol_in_box(lo: np.ndarray, hi: np.ndarray, n: int, seed: int) -> np.ndarray:
+    """Draw n scrambled Sobol points uniformly in [lo, hi]."""
+    sampler = qmc.Sobol(d=len(lo), scramble=True, seed=seed)
+    m_pow = int(math.ceil(math.log2(max(2, n))))
+    unit = sampler.random_base2(m=m_pow)[:n]
+    return qmc.scale(unit, lo, hi)
+
+
+def box_around_mass(
+    pts: np.ndarray,
+    ll: np.ndarray,
+    lo0: np.ndarray,
+    hi0: np.ndarray,
+    log_drop: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Axis-aligned box over points within log_drop nats of max, padded by one grid spacing."""
+    keep = ll >= float(np.max(ll)) - log_drop
+    d = pts.shape[1]
+    span = np.maximum(pts.max(axis=0) - pts.min(axis=0), 1e-12)
+    spacing = span / (len(pts) ** (1.0 / d))
+    lo = np.maximum(pts[keep].min(axis=0) - spacing, lo0)
+    hi = np.minimum(pts[keep].max(axis=0) + spacing, hi0)
+    # Guard against degenerate zero-width interval if only one point survived.
+    degenerate = hi <= lo + 1e-12
+    if np.any(degenerate):
+        mid = 0.5 * (lo + hi)
+        lo = np.where(degenerate, np.maximum(mid - spacing, lo0), lo)
+        hi = np.where(degenerate, np.minimum(mid + spacing, hi0), hi)
+    return lo, hi
+
+
+def wall_mass_box(
+    pts: np.ndarray,
+    ll: np.ndarray,
+    lo: np.ndarray,
+    hi: np.ndarray,
+    lo0: np.ndarray,
+    hi0: np.ndarray,
+) -> float:
+    """Posterior mass within one grid spacing of any non-prior box wall."""
+    w = np.exp(ll - float(np.max(ll)))
+    w /= float(np.sum(w))
+    h = (hi - lo) / (len(pts) ** (1.0 / pts.shape[1]))
+    near = np.zeros(len(pts), dtype=bool)
+    for j in range(pts.shape[1]):
+        if lo[j] > lo0[j] + 1e-12:
+            near |= pts[:, j] < lo[j] + h[j]
+        if hi[j] < hi0[j] - 1e-12:
+            near |= pts[:, j] > hi[j] - h[j]
+    return float(w[near].sum())
+
+
+def _weighted_quantile(values: np.ndarray, weights: np.ndarray, q: float) -> float:
+    """Unbiased midpoint-CDF weighted quantile, collapsing tied quadrature nodes."""
+    u_vals, inv = np.unique(values, return_inverse=True)
+    u_w = np.bincount(inv, weights=weights)
+    w_sum = float(np.sum(u_w))
+    cdf = (np.cumsum(u_w) - 0.5 * u_w) / w_sum
+    return float(np.interp(q, cdf, u_vals))
+
+
+def evaluate_group_adaptive_tau(
+    eval_shape_fn: Callable[[np.ndarray], np.ndarray],
+    eval_timing_fn: Callable[[np.ndarray, np.ndarray], np.ndarray],
+    dimless_pts: np.ndarray,
+    *,
+    tau_bounds: tuple[float, float] = PHYLODEEP_INFECTIOUS_PERIOD_BOUNDS,
+    tau_search_bounds: tuple[float, float] | None = None,
+    tau_coarse: int = 32,
+    tau_grid: int = 24,
+    tau_drop: float = 20.0,
+) -> dict[str, np.ndarray]:
+    """Marginalize shared tau = 1/gamma adaptively in u = log(tau) for a group of K trees.
+
+    Prior on tau is Uniform(tau_lo, tau_hi), which has density e^u / (tau_hi - tau_lo)
+    in u = log(tau). The adaptive window [a_s, b_s] for each dimensionless point eta_s is
+    chosen from the group's summed log-likelihood plus log-Jacobian u.
+    Optional tau_search_bounds restricts the coarse scan bracket while keeping exact
+    prior normalization on tau_bounds.
+    """
+    pts = np.asarray(dimless_pts, dtype=np.float64)
+    s_n = pts.shape[0]
+    t_lo, t_hi = float(tau_bounds[0]), float(tau_bounds[1])
+    u_lo, u_hi = math.log(t_lo), math.log(t_hi)
+    log_tau_span = math.log(t_hi - t_lo)
+
+    if tau_search_bounds is not None:
+        su_lo = max(u_lo, math.log(float(tau_search_bounds[0])))
+        su_hi = min(u_hi, math.log(float(tau_search_bounds[1])))
+    else:
+        su_lo, su_hi = u_lo, u_hi
+
+    shape_ll = np.asarray(eval_shape_fn(pts), dtype=np.float64)
+
+    # 1. Coarse scan on evenly spaced u = log(tau) nodes over [su_lo, su_hi].
+    h = (su_hi - su_lo) / float(tau_coarse)
+    coarse_u = su_lo + h * (np.arange(tau_coarse, dtype=np.float64) + 0.5)
+    coarse_tau = np.broadcast_to(np.exp(coarse_u)[None, :], (s_n, tau_coarse))
+    c_ll = np.asarray(eval_timing_fn(pts, coarse_tau), dtype=np.float64)
+
+    # Include log-Jacobian u when locating the integrand peak.
+    c_score = c_ll + coarse_u[None, :]
+    kept = c_score >= (np.max(c_score, axis=1, keepdims=True) - tau_drop)
+    a = np.maximum(np.where(kept, coarse_u[None, :], np.inf).min(axis=1) - h, u_lo)
+    b = np.minimum(np.where(kept, coarse_u[None, :], -np.inf).max(axis=1) + h, u_hi)
+
+    # 2. Gauss-Legendre quadrature on [a_s, b_s] with exact uniform-in-tau prior weights.
+    gl_x, gl_w = np.polynomial.legendre.leggauss(tau_grid)
+    half = 0.5 * (b - a)[:, None]
+    u_nodes = 0.5 * (a + b)[:, None] + half * gl_x[None, :]  # (S, G)
+    tau_nodes = np.exp(u_nodes)
+    log_w_tau = np.log(half * gl_w[None, :]) + u_nodes - log_tau_span
+
+    t_ll = np.asarray(eval_timing_fn(pts, tau_nodes), dtype=np.float64)
+    lw_tau = t_ll + log_w_tau
+    m_row = np.max(lw_tau, axis=1, keepdims=True)
+    timing_marg_ll = m_row[:, 0] + np.log(np.sum(np.exp(lw_tau - m_row), axis=1))
+    total_marg_ll = shape_ll + timing_marg_ll
+
+    return {
+        "shape_ll": shape_ll,
+        "timing_marg_ll": timing_marg_ll,
+        "total_marg_ll": total_marg_ll,
+        "tau_nodes": tau_nodes,
+        "t_ll": t_ll,
+        "log_w_tau": log_w_tau,
+    }
+
+
+def _pack_full_theta(
+    dimless_pts: np.ndarray, tau_vals: np.ndarray, p_val: float
+) -> np.ndarray:
+    """Pack [R_0, tau, (other dimless...), p_val] matching TIMETREE_SPECS column order."""
+    n = dimless_pts.shape[0]
+    d_dimless = dimless_pts.shape[1]
+    out = np.empty((n, d_dimless + 2), dtype=np.float64)
+    out[:, 0] = dimless_pts[:, 0]
+    out[:, 1] = tau_vals
+    if d_dimless > 1:
+        out[:, 2 : d_dimless + 1] = dimless_pts[:, 1:]
+    out[:, -1] = p_val
+    return out
+
+
+def _expand_event_batch(b1, n: int):
+    """Zero-copy GPU expand of a single-tree EventBatch to batch size n."""
+    from farmrats2.tokenizer import EventBatch
+
+    return EventBatch(
+        tokens=b1.tokens.expand(n, -1, -1),
+        target_parents=b1.target_parents.expand(n, -1),
+        target_events=b1.target_events.expand(n, -1),
+        open_before=b1.open_before.expand(n, -1, -1),
+        n_open_before=b1.n_open_before.expand(n, -1),
+        step_mask=b1.step_mask.expand(n, -1),
+        diag_nontrivial=b1.diag_nontrivial.expand(n, -1),
+        ballot_log_odds=b1.ballot_log_odds.expand(n, -1),
+        n_tips=b1.n_tips.expand(n),
+        m_sizes=b1.m_sizes.expand(n),
+        lengths=b1.lengths.expand(n),
+        isochronous=b1.isochronous,
+    )
+
+
+def _expand_timetree_batch(b1, n: int):
+    """Zero-copy GPU expand of a single-tree TimetreeBatch to batch size n."""
+    from farmrats2.timetree import TimetreeBatch
+
+    return TimetreeBatch(
+        shape_tokens=b1.shape_tokens.expand(n, -1, -1),
+        waiting_times=b1.waiting_times.expand(n, -1),
+        n_open_before=b1.n_open_before.expand(n, -1),
+        step_mask=b1.step_mask.expand(n, -1),
+        n_tips=b1.n_tips.expand(n),
+        lengths=b1.lengths.expand(n),
+        include_root_stem=b1.include_root_stem,
+    )
+
+
+class NeuralViralGroupEvaluator:
+    """Strict fp32 evaluator for a viral ShapeFirstTimetreeModel on a group of K trees.
+
+    Pre-stages single-tree EventBatch / TimetreeBatch tensors on GPU (zero-copy .expand)
+    and caches the timescale-independent bidirectional shape encoding (cond, h_shape) per
+    eta-chunk so encode_shape runs ONCE per (tree, eta) instead of tau_coarse + tau_grid times.
+    """
+
+    def __init__(
+        self,
+        joint_model: ShapeFirstTimetreeModel,
+        timetrees: list[Timetree],
+        sampling_probas: np.ndarray | list[float],
+        *,
+        amp: bool = False,
+        shape_batch_size: int = 128,
+        timing_batch_size: int = 256,
+    ) -> None:
+        self.shape_model = joint_model.shape_model
+        self.timing_model = joint_model.timing_model
+        self.shape_model.eval()
+        self.timing_model.eval()
+        self.timetrees = timetrees
+        self.sampling_probas = np.asarray(sampling_probas, dtype=np.float64)
+        self.amp = amp
+        self.shape_batch_size = shape_batch_size
+        self.timing_batch_size = timing_batch_size
+
+        self.dev = self.timing_model.current_device()
+        self.dtype = self.timing_model.current_dtype()
+        self.s_batches_1 = [
+            collate_events(
+                [prepare_event_example(tt.seq, depth_norm=self.shape_model.config.depth_norm)],
+                dtype=self.dtype,
+            ).to(self.dev)
+            for tt in timetrees
+        ]
+        self.t_batches_1 = [
+            collate_timetrees(
+                [
+                    prepare_timetree_example(
+                        tt,
+                        include_root_stem=self.timing_model.config.include_root_stem,
+                        depth_norm=self.timing_model.config.depth_norm,
+                    )
+                ],
+                dtype=self.dtype,
+            ).to(self.dev)
+            for tt in timetrees
+        ]
+
+    def _ctx(self):
+        if self.amp and self.dev.type == "cuda":
+            return torch.amp.autocast("cuda", dtype=torch.bfloat16)
+        return contextlib.nullcontext()
+
+    @torch.no_grad()
+    def eval_shape(self, dimless_pts: np.ndarray) -> np.ndarray:
+        """Return group-summed shape log-likelihood of shape (S,)."""
+        pts = np.asarray(dimless_pts, dtype=np.float64)
+        s_n, d_dim = pts.shape
+        total = np.zeros(s_n, dtype=np.float64)
+        ctx = self._ctx()
+        for k_idx, s_b1 in enumerate(self.s_batches_1):
+            p_val = float(self.sampling_probas[k_idx])
+            th_s = np.empty((s_n, d_dim + 1), dtype=np.float64)
+            th_s[:, :-1] = pts
+            th_s[:, -1] = p_val
+            for start in range(0, s_n, self.shape_batch_size):
+                end = min(start + self.shape_batch_size, s_n)
+                chunk = end - start
+                s_batch = _expand_event_batch(s_b1, chunk)
+                th_t = torch.tensor(th_s[start:end], device=self.dev, dtype=self.dtype)
+                with ctx:
+                    lp = self.shape_model(s_batch, th_t).float()
+                total[start:end] += lp.cpu().numpy()
+        return total
+
+    @torch.no_grad()
+    def _decode_chunk_for_tree(
+        self,
+        t_b1,
+        encoded,
+        tau_mat_chunk: np.ndarray,
+    ) -> np.ndarray:
+        """Decode (chunk, G) tau values reusing precomputed (cond, h_shape) of size chunk."""
+        c_n, g_n = tau_mat_chunk.shape
+        flat_n = c_n * g_n
+        tau_flat = tau_mat_chunk.reshape(-1)
+        out = np.empty(flat_n, dtype=np.float64)
+        is_ens = isinstance(self.timing_model, EnsembleTimingDecoder)
+        assert isinstance(
+            self.timing_model, (ConditionalTimingDecoder, EnsembleTimingDecoder)
+        )
+        ctx = self._ctx()
+        for start in range(0, flat_n, self.timing_batch_size):
+            end = min(start + self.timing_batch_size, flat_n)
+            idx_eta = torch.arange(start, end, device=self.dev) // g_n
+            t_batch = _expand_timetree_batch(t_b1, end - start)
+            tau_t = torch.tensor(tau_flat[start:end], device=self.dev, dtype=self.dtype)
+            with ctx:
+                if is_ens:
+                    sub_enc = [(c[idx_eta], h[idx_eta]) for c, h in encoded]
+                    lp = self.timing_model.forward_from_encoded(
+                        t_batch, sub_enc, tau_t
+                    ).float()
+                else:
+                    c, h = encoded
+                    lp = self.timing_model.forward_from_encoded(
+                        t_batch, c[idx_eta], h[idx_eta], tau_t
+                    ).float()
+            out[start:end] = lp.cpu().numpy()
+        return out.reshape(c_n, g_n)
+
+    @torch.no_grad()
+    def evaluate_adaptive_tau(
+        self,
+        dimless_pts: np.ndarray,
+        *,
+        tau_bounds: tuple[float, float] = PHYLODEEP_INFECTIOUS_PERIOD_BOUNDS,
+        tau_search_bounds: tuple[float, float] | None = None,
+        tau_coarse: int = 24,
+        tau_grid: int = 24,
+        tau_drop: float = 20.0,
+    ) -> dict[str, np.ndarray]:
+        """Adaptive pooled log-tau evaluation with single-pass cached shape encoding."""
+        pts = np.asarray(dimless_pts, dtype=np.float64)
+        s_n = pts.shape[0]
+        k_trees = len(self.t_batches_1)
+        shape_ll = self.eval_shape(pts)
+
+        t_lo, t_hi = float(tau_bounds[0]), float(tau_bounds[1])
+        u_lo, u_hi = math.log(t_lo), math.log(t_hi)
+        log_tau_span = math.log(t_hi - t_lo)
+        if tau_search_bounds is not None:
+            su_lo = max(u_lo, math.log(float(tau_search_bounds[0])))
+            su_hi = min(u_hi, math.log(float(tau_search_bounds[1])))
+        else:
+            su_lo, su_hi = u_lo, u_hi
+        h_step = (su_hi - su_lo) / float(tau_coarse)
+        coarse_u = su_lo + h_step * (np.arange(tau_coarse, dtype=np.float64) + 0.5)
+        coarse_tau_1d = np.exp(coarse_u)
+        gl_x, gl_w = np.polynomial.legendre.leggauss(tau_grid)
+
+        tau_nodes_all = np.empty((s_n, tau_grid), dtype=np.float64)
+        t_ll_all = np.empty((s_n, tau_grid), dtype=np.float64)
+        log_w_tau_all = np.empty((s_n, tau_grid), dtype=np.float64)
+        timing_marg_ll = np.empty(s_n, dtype=np.float64)
+
+        # Keep cached h_shape bounded (~150-300 MB VRAM) regardless of K.
+        eta_chunk = max(1, min(32, 64 // max(1, k_trees)))
+        ctx = self._ctx()
+
+        for s_start in range(0, s_n, eta_chunk):
+            s_end = min(s_start + eta_chunk, s_n)
+            c_n = s_end - s_start
+            pts_c = pts[s_start:s_end]
+            dummy_tau = np.ones(c_n, dtype=np.float64)
+
+            # 1. Encode shape ONCE per tree for this eta chunk, and accumulate coarse scan.
+            encoded_per_tree = []
+            c_ll = np.zeros((c_n, tau_coarse), dtype=np.float64)
+            coarse_tau_mat = np.broadcast_to(coarse_tau_1d[None, :], (c_n, tau_coarse))
+            for k_idx, t_b1 in enumerate(self.t_batches_1):
+                p_val = float(self.sampling_probas[k_idx])
+                th_enc = _pack_full_theta(pts_c, dummy_tau, p_val)
+                t_batch = _expand_timetree_batch(t_b1, c_n)
+                th_t = torch.tensor(th_enc, device=self.dev, dtype=self.dtype)
+                with ctx:
+                    enc = self.timing_model.encode_condition_and_shape(t_batch, th_t)
+                encoded_per_tree.append(enc)
+                c_ll += self._decode_chunk_for_tree(t_b1, enc, coarse_tau_mat)
+
+            # 2. Pick adaptive [a, b] window on the GROUP-SUMMED log-likelihood + u.
+            c_score = c_ll + coarse_u[None, :]
+            kept = c_score >= (np.max(c_score, axis=1, keepdims=True) - tau_drop)
+            a = np.maximum(
+                np.where(kept, coarse_u[None, :], np.inf).min(axis=1) - h_step, u_lo
+            )
+            b = np.minimum(
+                np.where(kept, coarse_u[None, :], -np.inf).max(axis=1) + h_step, u_hi
+            )
+            half = 0.5 * (b - a)[:, None]
+            u_nodes = 0.5 * (a + b)[:, None] + half * gl_x[None, :]
+            tau_nodes = np.exp(u_nodes)
+            log_w_tau = np.log(half * gl_w[None, :]) + u_nodes - log_tau_span
+
+            # 3. Fine Gauss-Legendre decode reusing the exact cached shape encodings.
+            t_ll = np.zeros((c_n, tau_grid), dtype=np.float64)
+            for k_idx, t_b1 in enumerate(self.t_batches_1):
+                t_ll += self._decode_chunk_for_tree(
+                    t_b1, encoded_per_tree[k_idx], tau_nodes
+                )
+
+            lw_tau = t_ll + log_w_tau
+            m_row = np.max(lw_tau, axis=1, keepdims=True)
+            timing_marg_ll[s_start:s_end] = m_row[:, 0] + np.log(
+                np.sum(np.exp(lw_tau - m_row), axis=1)
+            )
+            tau_nodes_all[s_start:s_end] = tau_nodes
+            t_ll_all[s_start:s_end] = t_ll
+            log_w_tau_all[s_start:s_end] = log_w_tau
+            del encoded_per_tree
+
+        return {
+            "shape_ll": shape_ll,
+            "timing_marg_ll": timing_marg_ll,
+            "total_marg_ll": shape_ll + timing_marg_ll,
+            "tau_nodes": tau_nodes_all,
+            "t_ll": t_ll_all,
+            "log_w_tau": log_w_tau_all,
+        }
+
+
+def _summarize_joint_final(
+    model_name: str,
+    dimless_pts: np.ndarray,
+    ev: dict[str, np.ndarray],
+    log_vol_frac: float,
+) -> dict[str, Any]:
+    """Extract exact posterior summary over all (eta_s, tau_{s,g}) pairs."""
+    s_n, d_dim = dimless_pts.shape
+    tau_nodes = ev["tau_nodes"]  # (S, G)
+    g_n = tau_nodes.shape[1]
+
+    # Exact marginal weights over eta_s for ESS and log_evidence.
+    tot_ll = ev["total_marg_ll"]
+    lw_eta = tot_ll - math.log(s_n) + log_vol_frac
+    m_eta = float(np.max(lw_eta))
+    w_eta_un = np.exp(lw_eta - m_eta)
+    sum_eta = float(np.sum(w_eta_un))
+    log_evidence = m_eta + math.log(sum_eta)
+    w_eta = w_eta_un / sum_eta
+    eta_ess = float(1.0 / np.sum(w_eta**2))
+
+    # Exact joint weights over (s, g) pairs.
+    joint_lw = (
+        ev["shape_ll"][:, None]
+        + ev["t_ll"]
+        + ev["log_w_tau"]
+        - math.log(s_n)
+        + log_vol_frac
+    ).reshape(-1)
+    m_j = float(np.max(joint_lw))
+    w_j_un = np.exp(joint_lw - m_j)
+    w_j = w_j_un / float(np.sum(w_j_un))
+    joint_ess = float(1.0 / np.sum(w_j**2))
+
+    # Assemble full_free array matching VIRAL_ALL_FREE_NAMES[model_name]:
+    # [R_0, infectious_period, (other dimless...)]
+    n_joint = s_n * g_n
+    full_free = np.empty((n_joint, d_dim + 1), dtype=np.float64)
+    full_free[:, 0] = np.repeat(dimless_pts[:, 0], g_n)
+    full_free[:, 1] = tau_nodes.reshape(-1)
+    if d_dim > 1:
+        full_free[:, 2:] = np.repeat(dimless_pts[:, 1:], g_n, axis=0)
+
+    d_free = full_free.shape[1]
+    mean = (w_j[:, None] * full_free).sum(axis=0)
+    median = np.array([_weighted_quantile(full_free[:, j], w_j, 0.5) for j in range(d_free)])
+    ci_05 = np.array([_weighted_quantile(full_free[:, j], w_j, 0.05) for j in range(d_free)])
+    ci_95 = np.array([_weighted_quantile(full_free[:, j], w_j, 0.95) for j in range(d_free)])
+    ci_025 = np.array([_weighted_quantile(full_free[:, j], w_j, 0.025) for j in range(d_free)])
+    ci_975 = np.array([_weighted_quantile(full_free[:, j], w_j, 0.975) for j in range(d_free)])
+
+    best_idx = int(np.argmax(ev["shape_ll"][:, None] + ev["t_ll"]))
+    map_pt = full_free[best_idx]
+
+    out: dict[str, Any] = {
+        "log_evidence": float(log_evidence),
+        "ess": eta_ess,
+        "joint_ess": joint_ess,
+        "param_names": list(VIRAL_ALL_FREE_NAMES[model_name]),
+        "mean": mean.tolist(),
+        "median": median.tolist(),
+        "ci_05": ci_05.tolist(),
+        "ci_95": ci_95.tolist(),
+        "ci_025": ci_025.tolist(),
+        "ci_975": ci_975.tolist(),
+        "map": map_pt.tolist(),
+    }
+    if model_name == "BDEI":
+        inc_vals = full_free[:, 1] * full_free[:, 2]
+        out["incubation_period"] = {
+            "mean": float(np.sum(w_j * inc_vals)),
+            "median": _weighted_quantile(inc_vals, w_j, 0.5),
+            "ci_05": _weighted_quantile(inc_vals, w_j, 0.05),
+            "ci_95": _weighted_quantile(inc_vals, w_j, 0.95),
+            "ci_025": _weighted_quantile(inc_vals, w_j, 0.025),
+            "ci_975": _weighted_quantile(inc_vals, w_j, 0.975),
+        }
+    return out
+
+
+def _summarize_shape_final(
+    model_name: str,
+    dimless_pts: np.ndarray,
+    shape_ll: np.ndarray,
+    log_vol_frac: float,
+) -> dict[str, Any]:
+    s_n, d_dim = dimless_pts.shape
+    lw = shape_ll - math.log(s_n) + log_vol_frac
+    m_v = float(np.max(lw))
+    w_un = np.exp(lw - m_v)
+    sum_w = float(np.sum(w_un))
+    log_ev = m_v + math.log(sum_w)
+    w = w_un / sum_w
+    ess = float(1.0 / np.sum(w**2))
+    mean = (w[:, None] * dimless_pts).sum(axis=0)
+    median = np.array([_weighted_quantile(dimless_pts[:, j], w, 0.5) for j in range(d_dim)])
+    ci_05 = np.array([_weighted_quantile(dimless_pts[:, j], w, 0.05) for j in range(d_dim)])
+    ci_95 = np.array([_weighted_quantile(dimless_pts[:, j], w, 0.95) for j in range(d_dim)])
+    ci_025 = np.array([_weighted_quantile(dimless_pts[:, j], w, 0.025) for j in range(d_dim)])
+    ci_975 = np.array([_weighted_quantile(dimless_pts[:, j], w, 0.975) for j in range(d_dim)])
+    return {
+        "log_evidence": float(log_ev),
+        "ess": ess,
+        "param_names": list(VIRAL_DIMLESS_NAMES[model_name]),
+        "mean": mean.tolist(),
+        "median": median.tolist(),
+        "ci_05": ci_05.tolist(),
+        "ci_95": ci_95.tolist(),
+        "ci_025": ci_025.tolist(),
+        "ci_975": ci_975.tolist(),
+        "map": dimless_pts[int(np.argmax(shape_ll))].tolist(),
+    }
+
+
+def _active_tau_search_bounds(
+    ev: dict[str, np.ndarray],
+    tau_bounds: tuple[float, float],
+    log_drop: float,
+    pad_log: float = 0.25,
+) -> tuple[float, float]:
+    """Bracket the posterior support of tau from the previous stage's (eta, tau) weights."""
+    joint_score = ev["shape_ll"][:, None] + ev["t_ll"] + np.log(ev["tau_nodes"])
+    keep = joint_score >= float(np.max(joint_score)) - (log_drop + 5.0)
+    u_active = np.log(ev["tau_nodes"][keep])
+    u_lo = max(math.log(tau_bounds[0]), float(np.min(u_active)) - pad_log)
+    u_hi = min(math.log(tau_bounds[1]), float(np.max(u_active)) + pad_log)
+    return math.exp(u_lo), math.exp(u_hi)
+
+
+def refine_viral_group_posterior(
+    model_name: str,
+    eval_fn: Callable[..., dict[str, np.ndarray]],
+    *,
+    stage_counts: tuple[int, int, int] | None = None,
+    log_drop: float = 15.0,
+    seed: int = 0,
+    shape_only: bool = False,
+    tau_bounds: tuple[float, float] = PHYLODEEP_INFECTIOUS_PERIOD_BOUNDS,
+) -> dict[str, Any]:
+    """3-stage Sobol box refinement (dense -> local -> final) for a viral tree or group.
+
+    eval_fn(dimless_pts) or eval_fn(dimless_pts, tau_search_bounds=...) returns either:
+      - dict from evaluate_group_adaptive_tau / NeuralViralGroupEvaluator.evaluate_adaptive_tau
+        when shape_only=False;
+      - {"shape_ll": (S,)} when shape_only=True.
+    """
+    import inspect
+
+    accepts_search_bounds = (
+        not shape_only
+        and "tau_search_bounds" in inspect.signature(eval_fn).parameters
+    )
+    bounds = VIRAL_DIMLESS_BOUNDS[model_name]
+    lo0 = np.array([b[0] for b in bounds], dtype=np.float64)
+    hi0 = np.array([b[1] for b in bounds], dtype=np.float64)
+    log_v0 = float(np.sum(np.log(hi0 - lo0)))
+
+    if stage_counts is None:
+        stage_counts = DEFAULT_STAGE_COUNTS["pooled"][model_name]
+    n_dense, n_local, n_final = stage_counts
+
+    stages: list[dict[str, Any]] = []
+
+    # Stage 0: dense over full prior box.
+    pts = sobol_in_box(lo0, hi0, n_dense, seed=seed)
+    ev = eval_fn(pts)
+    ll = ev["shape_ll"] if shape_only else ev["total_marg_ll"]
+    lw = ll - math.log(len(pts))
+    m_v = float(np.max(lw))
+    w = np.exp(lw - m_v)
+    log_ev_dense = m_v + math.log(float(np.sum(w)))
+    w /= float(np.sum(w))
+    stages.append(
+        {
+            "stage": "dense",
+            "n_points": int(len(pts)),
+            "ess": float(1.0 / np.sum(w**2)),
+            "log_evidence": float(log_ev_dense),
+            "wall_mass": 0.0,
+            "box_lo": lo0.tolist(),
+            "box_hi": hi0.tolist(),
+        }
+    )
+
+    # Stages 1 and 2: local and final box refinement.
+    log_frac = 0.0
+    lo, hi = lo0.copy(), hi0.copy()
+    for s_idx, (sname, n_pts) in enumerate((("local", n_local), ("final", n_final))):
+        lo, hi = box_around_mass(pts, ll, lo0, hi0, log_drop)
+        log_frac = float(np.sum(np.log(hi - lo))) - log_v0
+        tau_sb = (
+            _active_tau_search_bounds(ev, tau_bounds, log_drop, pad_log=0.25 if s_idx == 0 else 0.12)
+            if accepts_search_bounds
+            else None
+        )
+        pts = sobol_in_box(lo, hi, n_pts, seed=seed + 1 + s_idx)
+        ev = eval_fn(pts, tau_search_bounds=tau_sb) if accepts_search_bounds else eval_fn(pts)
+        ll = ev["shape_ll"] if shape_only else ev["total_marg_ll"]
+        lw = ll - math.log(len(pts)) + log_frac
+        m_v = float(np.max(lw))
+        w = np.exp(lw - m_v)
+        log_ev_s = m_v + math.log(float(np.sum(w)))
+        w /= float(np.sum(w))
+        wm = wall_mass_box(pts, ll, lo, hi, lo0, hi0)
+        stages.append(
+            {
+                "stage": sname,
+                "n_points": int(len(pts)),
+                "ess": float(1.0 / np.sum(w**2)),
+                "log_evidence": float(log_ev_s),
+                "wall_mass": float(wm),
+                "box_lo": lo.tolist(),
+                "box_hi": hi.tolist(),
+            }
+        )
+
+    final_summary = (
+        _summarize_shape_final(model_name, pts, ll, log_frac)
+        if shape_only
+        else _summarize_joint_final(model_name, pts, ev, log_frac)
+    )
+    final_summary["wall_mass"] = stages[-1]["wall_mass"]
+    final_summary["stages"] = stages
+    final_summary["delta_log_evidence_local_to_final"] = float(
+        abs(stages[-1]["log_evidence"] - stages[-2]["log_evidence"])
+    )
+    return final_summary

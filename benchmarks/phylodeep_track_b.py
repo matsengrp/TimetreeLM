@@ -45,6 +45,11 @@ from benchmarks.phylodeep_bridge import (
     run_live_phylodeep_batch,
 )
 from benchmarks.phylodeep_track_a import confusion_and_accuracy, regression_metrics
+from benchmarks.viral_adaptive_inference import (
+    DEFAULT_STAGE_COUNTS,
+    NeuralViralGroupEvaluator,
+    refine_viral_group_posterior,
+)
 from farmrats2.conditional import EnsembleConditionalPointer
 from farmrats2.phylodynamics import (
     PHYLODEEP_FRACTION_SS_BOUNDS,
@@ -652,6 +657,10 @@ def run_experiment_b0_bd_parity(
 def run_experiment_b1_fig3(
     joint_models: dict[str, ShapeFirstTimetreeModel],
     track_a_summary_path: Path,
+    *,
+    use_adaptive_fp32: bool = True,
+    tau_coarse: int = 24,
+    tau_grid: int = 24,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     print("\n=== Experiment B1: Published Fig_3 300-tree Full-Timetree Benchmark ===")
     fig3 = load_fig3_benchmark()
@@ -676,11 +685,7 @@ def run_experiment_b1_fig3(
     log_ev = np.zeros((300, 3), dtype=np.float64)
     posteriors: dict[str, dict[str, np.ndarray]] = {}
     for m_idx, m_name in enumerate(MODEL_NAMES):
-        pts, log_w, s_ll, t_ll = evaluate_factored_timetree_ll(
-            joint_models[m_name], m_name, all_tts, sp_arr, seed=42 + m_idx
-        )
-        tot_ll = s_ll + t_ll
-        d_free = pts.shape[1]
+        d_free = len(TIMETREE_SPECS[m_name]["all_free_names"])
         means = np.zeros((300, d_free), dtype=np.float64)
         ci05 = np.zeros((300, d_free), dtype=np.float64)
         ci95 = np.zeros((300, d_free), dtype=np.float64)
@@ -688,18 +693,51 @@ def run_experiment_b1_fig3(
         inc_p_mean = np.zeros(300, dtype=np.float64)
         inc_p_ci05 = np.zeros(300, dtype=np.float64)
         inc_p_ci95 = np.zeros(300, dtype=np.float64)
-        for i in range(300):
-            s = summarize_weighted_posterior(pts, tot_ll[i], log_w)
-            log_ev[i, m_idx] = s["log_evidence"]
-            means[i] = s["mean"]
-            ci05[i] = s["ci_05"]
-            ci95[i] = s["ci_95"]
-            if m_name == "BDEI":
-                inc_vals = pts[:, 1] * pts[:, 2]
-                w = s["weights"]
-                inc_p_mean[i] = float(np.sum(w * inc_vals))
-                inc_p_ci05[i] = _weighted_quantile(inc_vals, w, 0.05)
-                inc_p_ci95[i] = _weighted_quantile(inc_vals, w, 0.95)
+        if use_adaptive_fp32:
+            stage_counts = DEFAULT_STAGE_COUNTS["single"][m_name]
+            for i, tt in enumerate(all_tts):
+                ev = NeuralViralGroupEvaluator(
+                    joint_models[m_name],
+                    [tt],
+                    np.array([sp_arr[i]], dtype=np.float64),
+                    amp=False,
+                )
+                s = refine_viral_group_posterior(
+                    m_name,
+                    lambda pts, tau_search_bounds=None, _ev=ev: _ev.evaluate_adaptive_tau(
+                        pts,
+                        tau_search_bounds=tau_search_bounds,
+                        tau_coarse=tau_coarse,
+                        tau_grid=tau_grid,
+                    ),
+                    stage_counts=stage_counts,
+                    seed=42 + 1000 * m_idx + i,
+                )
+                log_ev[i, m_idx] = s["log_evidence"]
+                means[i] = s["mean"]
+                ci05[i] = s["ci_05"]
+                ci95[i] = s["ci_95"]
+                if m_name == "BDEI":
+                    inc_p_mean[i] = s["incubation_period"]["mean"]
+                    inc_p_ci05[i] = s["incubation_period"]["ci_05"]
+                    inc_p_ci95[i] = s["incubation_period"]["ci_95"]
+        else:
+            pts, log_w, s_ll, t_ll = evaluate_factored_timetree_ll(
+                joint_models[m_name], m_name, all_tts, sp_arr, seed=42 + m_idx
+            )
+            tot_ll = s_ll + t_ll
+            for i in range(300):
+                s = summarize_weighted_posterior(pts, tot_ll[i], log_w)
+                log_ev[i, m_idx] = s["log_evidence"]
+                means[i] = s["mean"]
+                ci05[i] = s["ci_05"]
+                ci95[i] = s["ci_95"]
+                if m_name == "BDEI":
+                    inc_vals = pts[:, 1] * pts[:, 2]
+                    w = s["weights"]
+                    inc_p_mean[i] = float(np.sum(w * inc_vals))
+                    inc_p_ci05[i] = _weighted_quantile(inc_vals, w, 0.05)
+                    inc_p_ci95[i] = _weighted_quantile(inc_vals, w, 0.95)
         posteriors[m_name] = {
             "mean": means,
             "ci_05": ci05,
@@ -943,6 +981,9 @@ def run_experiment_b2_multi_k(
     k_values: tuple[int, ...] = (1, 5, 20),
     n_groups_per_model: int = 20,
     seed: int = 2803,
+    use_adaptive_fp32: bool = True,
+    tau_coarse: int = 24,
+    tau_grid: int = 24,
 ) -> dict[str, Any]:
     k_max = max(k_values)
     cache_path = (
@@ -977,26 +1018,27 @@ def run_experiment_b2_multi_k(
             pickle.dump(pd_live, f)
         print(f"  Live PhyloDeep finished in {time.perf_counter() - t0:.1f}s")
 
-    print(
-        f"  Evaluating factored Shape-First timetree likelihoods on {len(all_tts)} trees..."
-    )
-    t0 = time.perf_counter()
     grid_pts: dict[str, np.ndarray] = {}
     grid_lw: dict[str, np.ndarray] = {}
     tot_ll_by_model: dict[str, np.ndarray] = {}
-    for m_idx, m_name in enumerate(MODEL_NAMES):
-        pts, log_w, s_ll, t_ll = evaluate_factored_timetree_ll(
-            joint_models[m_name],
-            m_name,
-            all_tts,
-            all_sp,
-            seed=303 + m_idx,
-            tau_grid_override=16,
+    if not use_adaptive_fp32:
+        print(
+            f"  Evaluating legacy fixed-grid timetree likelihoods on {len(all_tts)} trees..."
         )
-        grid_pts[m_name] = pts
-        grid_lw[m_name] = log_w
-        tot_ll_by_model[m_name] = (s_ll + t_ll).reshape(n_groups, k_max, -1)
-    print(f"  Factored timetree QMC finished in {time.perf_counter() - t0:.1f}s")
+        t0 = time.perf_counter()
+        for m_idx, m_name in enumerate(MODEL_NAMES):
+            pts, log_w, s_ll, t_ll = evaluate_factored_timetree_ll(
+                joint_models[m_name],
+                m_name,
+                all_tts,
+                all_sp,
+                seed=303 + m_idx,
+                tau_grid_override=16,
+            )
+            grid_pts[m_name] = pts
+            grid_lw[m_name] = log_w
+            tot_ll_by_model[m_name] = (s_ll + t_ll).reshape(n_groups, k_max, -1)
+        print(f"  Factored timetree QMC finished in {time.perf_counter() - t0:.1f}s")
 
     pd_probs = {
         rep: np.asarray(
@@ -1010,13 +1052,43 @@ def run_experiment_b2_multi_k(
         k_key = f"K={k}"
         true_lbls = [g["model"] for g in groups]
 
+        adaptive_posts: dict[str, list[dict[str, Any]]] = {}
         sf_ev = np.zeros((n_groups, 3), dtype=np.float64)
         for m_idx, m_name in enumerate(MODEL_NAMES):
-            for g_idx in range(n_groups):
-                pooled = tot_ll_by_model[m_name][g_idx, :k].sum(axis=0)
-                sf_ev[g_idx, m_idx] = summarize_weighted_posterior(
-                    grid_pts[m_name], pooled, grid_lw[m_name]
-                )["log_evidence"]
+            if use_adaptive_fp32:
+                stage_counts = DEFAULT_STAGE_COUNTS["single" if k == 1 else "pooled"][
+                    m_name
+                ]
+                posts_m: list[dict[str, Any]] = []
+                for g_idx, grp in enumerate(groups):
+                    tts_k = all_tts[g_idx * k_max : g_idx * k_max + k]
+                    rho = float(grp["params"]["sampling_proba"])
+                    ev = NeuralViralGroupEvaluator(
+                        joint_models[m_name],
+                        tts_k,
+                        np.full(k, rho, dtype=np.float64),
+                        amp=False,
+                    )
+                    s = refine_viral_group_posterior(
+                        m_name,
+                        lambda pts, tau_search_bounds=None, _ev=ev: _ev.evaluate_adaptive_tau(
+                            pts,
+                            tau_search_bounds=tau_search_bounds,
+                            tau_coarse=tau_coarse,
+                            tau_grid=tau_grid,
+                        ),
+                        stage_counts=stage_counts,
+                        seed=303 + 10000 * m_idx + 100 * k + g_idx,
+                    )
+                    posts_m.append(s)
+                    sf_ev[g_idx, m_idx] = s["log_evidence"]
+                adaptive_posts[m_name] = posts_m
+            else:
+                for g_idx in range(n_groups):
+                    pooled = tot_ll_by_model[m_name][g_idx, :k].sum(axis=0)
+                    sf_ev[g_idx, m_idx] = summarize_weighted_posterior(
+                        grid_pts[m_name], pooled, grid_lw[m_name]
+                    )["log_evidence"]
         sf_pred = [MODEL_NAMES[int(i)] for i in np.argmax(sf_ev, axis=1)]
         ms_entry = {"ShapeFirst_timetree": confusion_and_accuracy(true_lbls, sf_pred)}
         for rep, label in (("CNN_FULL_TREE", "CNN_CBLV"), ("FFNN_SUMSTATS", "FFNN_SS")):
@@ -1028,9 +1100,7 @@ def run_experiment_b2_multi_k(
         for m_name in MODEL_NAMES:
             g_indices = [i for i, g in enumerate(groups) if g["model"] == m_name]
             spec = TIMETREE_SPECS[m_name]
-            pts = grid_pts[m_name]
-            lw = grid_lw[m_name]
-            d_free = pts.shape[1]
+            d_free = len(spec["all_free_names"])
             sf_mean = np.zeros((len(g_indices), d_free), dtype=np.float64)
             sf_ci05 = np.zeros((len(g_indices), d_free), dtype=np.float64)
             sf_ci95 = np.zeros((len(g_indices), d_free), dtype=np.float64)
@@ -1039,17 +1109,29 @@ def run_experiment_b2_multi_k(
             inc_95 = np.zeros(len(g_indices), dtype=np.float64)
 
             for loc_i, g_idx in enumerate(g_indices):
-                pooled = tot_ll_by_model[m_name][g_idx, :k].sum(axis=0)
-                s = summarize_weighted_posterior(pts, pooled, lw)
-                sf_mean[loc_i] = s["mean"]
-                sf_ci05[loc_i] = s["ci_05"]
-                sf_ci95[loc_i] = s["ci_95"]
-                if m_name == "BDEI":
-                    inc_vals = pts[:, 1] * pts[:, 2]
-                    w = s["weights"]
-                    inc_m[loc_i] = float(np.sum(w * inc_vals))
-                    inc_05[loc_i] = _weighted_quantile(inc_vals, w, 0.05)
-                    inc_95[loc_i] = _weighted_quantile(inc_vals, w, 0.95)
+                if use_adaptive_fp32:
+                    s = adaptive_posts[m_name][g_idx]
+                    sf_mean[loc_i] = s["mean"]
+                    sf_ci05[loc_i] = s["ci_05"]
+                    sf_ci95[loc_i] = s["ci_95"]
+                    if m_name == "BDEI":
+                        inc_m[loc_i] = s["incubation_period"]["mean"]
+                        inc_05[loc_i] = s["incubation_period"]["ci_05"]
+                        inc_95[loc_i] = s["incubation_period"]["ci_95"]
+                else:
+                    pts = grid_pts[m_name]
+                    lw = grid_lw[m_name]
+                    pooled = tot_ll_by_model[m_name][g_idx, :k].sum(axis=0)
+                    s = summarize_weighted_posterior(pts, pooled, lw)
+                    sf_mean[loc_i] = s["mean"]
+                    sf_ci05[loc_i] = s["ci_05"]
+                    sf_ci95[loc_i] = s["ci_95"]
+                    if m_name == "BDEI":
+                        inc_vals = pts[:, 1] * pts[:, 2]
+                        w = s["weights"]
+                        inc_m[loc_i] = float(np.sum(w * inc_vals))
+                        inc_05[loc_i] = _weighted_quantile(inc_vals, w, 0.05)
+                        inc_95[loc_i] = _weighted_quantile(inc_vals, w, 0.95)
 
             param_entry[m_name] = {}
             eval_list = [
@@ -1389,6 +1471,11 @@ def main() -> None:
     parser.add_argument("--train-timing-only", action="store_true")
     parser.add_argument("--n-workers", type=int, default=min(8, os.cpu_count() or 4))
     parser.add_argument("--seed", type=int, default=2027)
+    parser.add_argument(
+        "--legacy-fixed-grid",
+        action="store_true",
+        help="Use the legacy bf16 fixed Sobol x 16-node linear tau grid instead of fp32 adaptive box refinement.",
+    )
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -1420,11 +1507,16 @@ def main() -> None:
         )
         return
 
+    use_adaptive = not args.legacy_fixed_grid
     b0_res, b0_cache = run_experiment_b0_bd_parity(joint_models["BD"])
     b1_res, _ = run_experiment_b1_fig3(
-        joint_models, track_a_dir / "track_a_summary.json"
+        joint_models,
+        track_a_dir / "track_a_summary.json",
+        use_adaptive_fp32=use_adaptive,
     )
-    b2_res = run_experiment_b2_multi_k(joint_models, track_a_dir)
+    b2_res = run_experiment_b2_multi_k(
+        joint_models, track_a_dir, use_adaptive_fp32=use_adaptive
+    )
     b3_res = run_experiment_b3_nested_fisher(
         joint_models, n_trees=40, seed=args.seed + 99
     )
