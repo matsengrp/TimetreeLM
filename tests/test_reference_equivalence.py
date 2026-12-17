@@ -1,4 +1,4 @@
-"""Equivalence tests comparing farmrats2 directly against the reference ../farmrats package.
+"""Equivalence tests comparing timetreelm directly against the reference ../farmrats package.
 
 Tests:
 1. Exact bijection Phi / Psi on all enumerated F-matrices (Theorem 1).
@@ -25,13 +25,13 @@ with warnings.catch_warnings():
     from farmrats.factory import create_model
     from farmrats.model_types import ModelType, Traversal
 
-from farmrats2.events import (
+from timetreelm.events import (
     enumerate_event_sequences,
     neutral_conditional_log_prob,
     sample_neutral,
 )
-from farmrats2.hazards import event_conditionals_to_cell_grid
-from farmrats2.shim import (
+from timetreelm.hazards import event_conditionals_to_cell_grid
+from timetreelm.shim import (
     cell_model_to_event_conditionals,
     event_conditionals_log_prob,
     events_to_d_matrix,
@@ -288,7 +288,7 @@ def test_exact_distributional_equivalence_variable_tips(
 
 def test_newick_parsing_against_reference_on_unambiguous_trees() -> None:
     """Verify pure-Python newick_to_events matches reference tree_to_f_mat."""
-    from farmrats2.tree import newick_to_events
+    from timetreelm.tree import newick_to_events
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", SyntaxWarning)

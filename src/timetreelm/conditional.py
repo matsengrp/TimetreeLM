@@ -19,13 +19,13 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from farmrats2.events import EventSequence, matrix_size
-from farmrats2.model import (
+from timetreelm.events import EventSequence, matrix_size
+from timetreelm.model import (
     CausalSelfAttention,
     DiagonalInit,
     _ballot_log_odds_tensor,
 )
-from farmrats2.tokenizer import (
+from timetreelm.tokenizer import (
     TOKEN_DIM,
     DepthNorm,
     EventBatch,

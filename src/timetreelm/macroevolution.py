@@ -25,9 +25,13 @@ from collections.abc import Callable
 
 import numpy as np
 
-from farmrats2.events import EventSequence, neutral_joint_log_prob, replay_open_lineages
-from farmrats2.timetree import Timetree
-from farmrats2.tree import TreeNode, parse_newick
+from timetreelm.events import (
+    EventSequence,
+    neutral_joint_log_prob,
+    replay_open_lineages,
+)
+from timetreelm.timetree import Timetree
+from timetreelm.tree import TreeNode, parse_newick
 
 # ======================================================================
 # Isochronous Timetree extraction, R phylo bridge, and clock warps

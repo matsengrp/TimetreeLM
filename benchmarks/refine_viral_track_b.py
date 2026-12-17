@@ -42,13 +42,13 @@ from benchmarks.viral_adaptive_inference import (
     NeuralViralGroupEvaluator,
     refine_viral_group_posterior,
 )
-from farmrats2.timetree import Timetree, newick_to_timetree
-from farmrats2.timetree_model import (
+from timetreelm.timetree import Timetree, newick_to_timetree
+from timetreelm.timetree_model import (
     EnsembleTimingDecoder,
     ShapeFirstTimetreeModel,
     load_timing_checkpoint,
 )
-from farmrats2.training import resolve_device
+from timetreelm.training import resolve_device
 
 
 def load_viral_joint_model(

@@ -18,9 +18,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from farmrats2.events import sample_neutral
-from farmrats2.model import FarmratsPointer, PointerConfig
-from farmrats2.tokenizer import collate_events
+from timetreelm.events import sample_neutral
+from timetreelm.model import FarmratsPointer, PointerConfig
+from timetreelm.tokenizer import collate_events
 
 
 def _sync(device: torch.device) -> None:
@@ -146,7 +146,7 @@ def benchmark_cell_reference(
             warnings.simplefilter("ignore", SyntaxWarning)
             from farmrats.factory import create_model
             from farmrats.model_types import ModelType, Traversal
-        from farmrats2.shim import events_to_f_matrix
+        from timetreelm.shim import events_to_f_matrix
     except ImportError:
         return {
             "n_tips": n_tips,

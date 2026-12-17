@@ -17,14 +17,14 @@ import math
 import numpy as np
 from scipy.special import gammaln
 
-from farmrats2.events import (
+from timetreelm.events import (
     EventSequence,
     admissible_diagonal_steps,
     is_diagonal_nontrivial,
     matrix_size,
     replay_open_lineages,
 )
-from farmrats2.tree import TreeNode, events_to_tree
+from timetreelm.tree import TreeNode, events_to_tree
 
 # ======================================================================
 # 1. Ranked Aldous Beta-Splitting (isochronous, beta > -2)

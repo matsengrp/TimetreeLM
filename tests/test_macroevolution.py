@@ -10,9 +10,9 @@ import numpy as np
 import pytest
 import torch
 
-from farmrats2.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
-from farmrats2.events import enumerate_event_sequences
-from farmrats2.macroevolution import (
+from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.events import enumerate_event_sequences
+from timetreelm.macroevolution import (
     cherry_count,
     colless_index,
     newick_to_isochronous_timetree,
@@ -29,15 +29,15 @@ from farmrats2.macroevolution import (
     yule_labeled_timetree_log_density,
     yule_unlabeled_timetree_log_density,
 )
-from farmrats2.phylodynamics import power_clock_warp
-from farmrats2.timetree import Timetree, timetree_to_newick
-from farmrats2.timetree_model import (
+from timetreelm.phylodynamics import power_clock_warp
+from timetreelm.timetree import Timetree, timetree_to_newick
+from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
     ShapeFirstTimetreeModel,
     TimingDecoderConfig,
     train_timing_decoder,
 )
-from farmrats2.training import TrainConfig
+from timetreelm.training import TrainConfig
 
 
 def test_isochronous_simulators_roundtrip_and_timescale_equivariance() -> None:

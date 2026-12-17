@@ -1,6 +1,6 @@
 """Colless posterior predictive checks on the three focal clades from refined posteriors.
 
-Audit item 15 (farmrats2-tex MS-AUDIT-2026-12-14.md): the published checks drew parameters
+Audit item 15 (timetreelm-tex MS-AUDIT-2026-12-14.md): the published checks drew parameters
 from posteriors that sat on one grid point. This script draws them from the final
 fp32 stage saved by refine_pooled_posteriors.py --save-points, with the same simulators,
 200 draws per model and seed as macroevolution_ads_experiment.py.
@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks.refine_pooled_posteriors import load_empirical
-from farmrats2.macroevolution import (
+from timetreelm.macroevolution import (
     colless_index,
     simulate_ads,
     simulate_clads,

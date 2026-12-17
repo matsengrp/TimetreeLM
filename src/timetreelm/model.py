@@ -19,8 +19,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from farmrats2.events import EventSequence, matrix_size
-from farmrats2.tokenizer import (
+from timetreelm.events import EventSequence, matrix_size
+from timetreelm.tokenizer import (
     TOKEN_DIM,
     DepthNorm,
     EventBatch,

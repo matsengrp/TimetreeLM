@@ -12,27 +12,30 @@ import pytest
 import torch
 from scipy.special import gammaln
 
-from benchmarks.phylodeep_track_b import build_factored_grid, summarize_weighted_posterior
+from benchmarks.phylodeep_track_b import (
+    build_factored_grid,
+    summarize_weighted_posterior,
+)
 from benchmarks.viral_adaptive_inference import (
     NeuralViralGroupEvaluator,
     evaluate_group_adaptive_tau,
     refine_viral_group_posterior,
 )
-from farmrats2.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
-from farmrats2.phylodynamics import (
+from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.phylodynamics import (
     PHYLODEEP_INFECTIOUS_PERIOD_BOUNDS,
     PHYLODEEP_R0_BOUNDS,
     bd_prob_reach_n,
     bd_unlabeled_timetree_log_density,
     simulate_bd,
 )
-from farmrats2.timetree import (
+from timetreelm.timetree import (
     Timetree,
     collate_timetrees,
     newick_to_timetree,
     simulated_to_timetree,
 )
-from farmrats2.timetree_model import (
+from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
     EnsembleTimingDecoder,
     ShapeFirstTimetreeModel,
@@ -352,7 +355,7 @@ def _load_or_simulate_bd_groups() -> list[dict]:
 
 
 def test_exact_bd_integrator_matches_dense_reference():
-    """Exact-BD no-network criterion from matsengrp/farmrats2#2 across all 20 BD groups.
+    """Exact-BD no-network criterion from matsengrp/timetreelm#2 across all 20 BD groups.
 
     Evaluates K = 1, 5, 20 in one pass per group against the exact 400 (R0) x 2,000 (log tau)
     trapezoid reference on [1, 5] x [1, 10] with Jacobian tau.

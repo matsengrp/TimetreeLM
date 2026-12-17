@@ -28,8 +28,8 @@ from scipy import stats
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from farmrats2.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
-from farmrats2.sbi import (
+from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.sbi import (
     ConditionalEventDataset,
     bartlett_score_check,
     estimate_mle,
@@ -38,7 +38,7 @@ from farmrats2.sbi import (
     posterior_from_log_likelihood_grid,
     train_conditional_pointer,
 )
-from farmrats2.simulators import (
+from timetreelm.simulators import (
     aldous_beta_log_prob,
     aldous_beta_sample,
     dc_log_prob,
@@ -46,7 +46,7 @@ from farmrats2.simulators import (
     parametric_pointer_log_prob,
     parametric_pointer_sample,
 )
-from farmrats2.training import TrainConfig
+from timetreelm.training import TrainConfig
 
 
 def _r2_rmse(true: np.ndarray, est: np.ndarray) -> tuple[float, float, float]:

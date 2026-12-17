@@ -8,9 +8,9 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from farmrats2.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
-from farmrats2.events import enumerate_event_sequences
-from farmrats2.phylodynamics import (
+from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.events import enumerate_event_sequences
+from timetreelm.phylodynamics import (
     bd_labeled_timetree_log_density,
     bd_prob_reach_n,
     bd_unlabeled_timetree_log_density,
@@ -22,13 +22,13 @@ from farmrats2.phylodynamics import (
     simulate_bdss,
     warp_newick,
 )
-from farmrats2.sbi import (
+from timetreelm.sbi import (
     load_conditional_checkpoint,
     per_event_kl_divergence,
     qmc_log_evidence_and_posterior,
     save_conditional_checkpoint,
 )
-from farmrats2.tree import newick_to_events, parse_newick
+from timetreelm.tree import newick_to_events, parse_newick
 
 
 def test_bd_bdei_bdss_simulators_and_newick_roundtrip() -> None:

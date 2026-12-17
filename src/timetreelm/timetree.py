@@ -16,10 +16,10 @@ from dataclasses import dataclass
 import numpy as np
 import torch
 
-from farmrats2.events import EventSequence, replay_open_lineages
-from farmrats2.phylodynamics import SimulatedTimetree, tree_to_newick
-from farmrats2.tokenizer import DepthNorm, normalize_depth
-from farmrats2.tree import (
+from timetreelm.events import EventSequence, replay_open_lineages
+from timetreelm.phylodynamics import SimulatedTimetree, tree_to_newick
+from timetreelm.tokenizer import DepthNorm, normalize_depth
+from timetreelm.tree import (
     TreeNode,
     parse_newick,
     rank_time_tree_heterochronous,

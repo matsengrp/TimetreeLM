@@ -22,16 +22,16 @@ import torch
 from scipy.stats import qmc
 from torch.utils.data import DataLoader, Dataset, Sampler
 
-from farmrats2.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
-from farmrats2.events import EventSequence
-from farmrats2.tokenizer import (
+from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.events import EventSequence
+from timetreelm.tokenizer import (
     DepthNorm,
     EventBatch,
     TokenizedEventExample,
     collate_events,
     prepare_event_example,
 )
-from farmrats2.training import TrainConfig, TrainResult, resolve_device
+from timetreelm.training import TrainConfig, TrainResult, resolve_device
 
 
 class ConditionalEventDataset(Dataset[tuple[TokenizedEventExample, np.ndarray, int]]):

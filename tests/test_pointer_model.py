@@ -9,12 +9,12 @@ import numpy as np
 import pytest
 import torch
 
-from farmrats2.diagnostics import (
+from timetreelm.diagnostics import (
     compute_diagnostic_grids,
     plot_dataset_comparison_heatmaps,
     plot_diagnostic_heatmaps,
 )
-from farmrats2.events import (
+from timetreelm.events import (
     EventSequence,
     ballot_diagonal_prob_minus,
     enumerate_event_sequences,
@@ -24,10 +24,10 @@ from farmrats2.events import (
     replay_open_lineages,
     sample_neutral,
 )
-from farmrats2.hazards import event_conditionals_to_cell_grid, neutral_cell_hazards
-from farmrats2.model import FarmratsPointer, PointerConfig
-from farmrats2.tokenizer import collate_events, tokenize_event_sequence
-from farmrats2.training import (
+from timetreelm.hazards import event_conditionals_to_cell_grid, neutral_cell_hazards
+from timetreelm.model import FarmratsPointer, PointerConfig
+from timetreelm.tokenizer import collate_events, tokenize_event_sequence
+from timetreelm.training import (
     TrainConfig,
     evaluate_nll,
     load_checkpoint,

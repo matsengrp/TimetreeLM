@@ -12,9 +12,9 @@ from typing import Literal
 import torch
 from torch.utils.data import DataLoader
 
-from farmrats2.events import EventSequence
-from farmrats2.model import FarmratsPointer, PointerConfig
-from farmrats2.tokenizer import EventDataset, collate_events
+from timetreelm.events import EventSequence
+from timetreelm.model import FarmratsPointer, PointerConfig
+from timetreelm.tokenizer import EventDataset, collate_events
 
 
 @dataclass

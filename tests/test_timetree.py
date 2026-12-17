@@ -9,23 +9,23 @@ import numpy as np
 import pytest
 import torch
 
-from farmrats2.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
-from farmrats2.phylodynamics import (
+from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.phylodynamics import (
     bd_labeled_timetree_log_density,
     bd_unlabeled_timetree_log_density,
     simulate_bd,
     simulate_bdei,
     simulate_bdss,
 )
-from farmrats2.sbi import train_conditional_pointer
-from farmrats2.timetree import (
+from timetreelm.sbi import train_conditional_pointer
+from timetreelm.timetree import (
     Timetree,
     collate_timetrees,
     newick_to_timetree,
     simulated_to_timetree,
     timetree_to_newick,
 )
-from farmrats2.timetree_model import (
+from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
     ShapeFirstTimetreeModel,
     TimingDecoderConfig,
@@ -34,7 +34,7 @@ from farmrats2.timetree_model import (
     save_timing_checkpoint,
     train_timing_decoder,
 )
-from farmrats2.training import TrainConfig
+from timetreelm.training import TrainConfig
 
 
 def test_timetree_newick_roundtrip() -> None:
@@ -325,12 +325,12 @@ def test_ensemble_conditional_pointer_normalization_and_jensen(
     isochronous: bool,
 ) -> None:
     """Per-step mixture ensemble is strictly normalized and obeys Jensen's inequality."""
-    from farmrats2.conditional import (
+    from timetreelm.conditional import (
         ConditionalFarmratsPointer,
         ConditionalPointerConfig,
         EnsembleConditionalPointer,
     )
-    from farmrats2.events import enumerate_event_sequences
+    from timetreelm.events import enumerate_event_sequences
 
     n_tips = 4
     seqs = enumerate_event_sequences(n_tips, isochronous=isochronous)
@@ -377,7 +377,7 @@ def test_ensemble_conditional_pointer_normalization_and_jensen(
 
 def test_ensemble_timing_decoder_equivariance_and_jensen() -> None:
     """Per-step timing ensemble preserves exact dimensional equivariance and Jensen's inequality."""
-    from farmrats2.timetree_model import EnsembleTimingDecoder
+    from timetreelm.timetree_model import EnsembleTimingDecoder
 
     rng = np.random.default_rng(77)
     tts = [

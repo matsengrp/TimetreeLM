@@ -18,10 +18,10 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from farmrats2.events import EventSequence
-from farmrats2.hazards import q_to_cell_hazards
-from farmrats2.model import FarmratsPointer
-from farmrats2.tokenizer import collate_events
+from timetreelm.events import EventSequence
+from timetreelm.hazards import q_to_cell_hazards
+from timetreelm.model import FarmratsPointer
+from timetreelm.tokenizer import collate_events
 
 
 @dataclass

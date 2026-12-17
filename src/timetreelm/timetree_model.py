@@ -37,15 +37,15 @@ import torch.nn.functional as F
 from scipy.stats import qmc
 from torch.utils.data import DataLoader, Dataset
 
-from farmrats2.conditional import (
+from timetreelm.conditional import (
     ConditionalFarmratsPointer,
     ConditionalTransformerBlock,
     ConditioningEncoder,
     EnsembleConditionalPointer,
 )
-from farmrats2.events import EventSequence
-from farmrats2.sbi import LengthBucketBatchSampler
-from farmrats2.timetree import (
+from timetreelm.events import EventSequence
+from timetreelm.sbi import LengthBucketBatchSampler
+from timetreelm.timetree import (
     TIMING_SHAPE_DIM,
     Timetree,
     TimetreeBatch,
@@ -53,8 +53,8 @@ from farmrats2.timetree import (
     collate_timetrees,
     prepare_timetree_example,
 )
-from farmrats2.tokenizer import DepthNorm, collate_events, prepare_event_example
-from farmrats2.training import TrainConfig, TrainResult, resolve_device
+from timetreelm.tokenizer import DepthNorm, collate_events, prepare_event_example
+from timetreelm.training import TrainConfig, TrainResult, resolve_device
 
 # Previous-interval causal timing features: [is_first, prev_u_tilde, log1p(elapsed/tau)]
 PREV_TIME_DIM = 3

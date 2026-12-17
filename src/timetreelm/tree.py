@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from farmrats2.events import EventSequence
+from timetreelm.events import EventSequence
 
 
 @dataclass

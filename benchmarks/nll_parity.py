@@ -9,7 +9,7 @@ Runs matched train/test evaluations across the three manuscript benchmark famili
 For every benchmark, trains both:
 - Reference lexicographic cell-level transformers from ../farmrats
   (xf_shared_shared_vt and xf_binary_vt with Traversal.LEXICOGRAPHIC)
-- Event-level FARMRATS-Pointer from farmrats2
+- Event-level FARMRATS-Pointer from timetreelm
 on the exact same train/test split, reports held-out NLL and wall-clock training time,
 and saves diagnostic heatmaps.
 """
@@ -35,17 +35,17 @@ with warnings.catch_warnings():
     from farmrats.model_types import ModelType, Traversal
     from farmrats.variable_tips_model import VariableTipsMatrixDataset
 
-from farmrats2.diagnostics import (
+from timetreelm.diagnostics import (
     DiagnosticGrids,
     compute_diagnostic_grids,
     plot_dataset_comparison_heatmaps,
     plot_diagnostic_heatmaps,
 )
-from farmrats2.events import EventSequence
-from farmrats2.model import FarmratsPointer, PointerConfig
-from farmrats2.shim import events_to_f_matrix, f_matrix_to_events, pad_f_matrix
-from farmrats2.training import TrainConfig, evaluate_nll, train_pointer_model
-from farmrats2.tree import newick_to_events
+from timetreelm.events import EventSequence
+from timetreelm.model import FarmratsPointer, PointerConfig
+from timetreelm.shim import events_to_f_matrix, f_matrix_to_events, pad_f_matrix
+from timetreelm.training import TrainConfig, evaluate_nll, train_pointer_model
+from timetreelm.tree import newick_to_events
 
 
 def _beta_exact_nll(

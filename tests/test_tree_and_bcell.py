@@ -8,8 +8,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from farmrats2.shim import events_to_f_matrix, f_matrix_to_events
-from farmrats2.tree import (
+from timetreelm.shim import events_to_f_matrix, f_matrix_to_events
+from timetreelm.tree import (
     clip_trifurcation,
     events_to_tree,
     newick_to_events,

@@ -38,13 +38,13 @@ from benchmarks.phylodeep_bridge import (
     load_supp_table5_model_selection,
     run_live_phylodeep_batch,
 )
-from farmrats2.conditional import (
+from timetreelm.conditional import (
     ConditionalFarmratsPointer,
     ConditionalPointerConfig,
     EnsembleConditionalPointer,
 )
-from farmrats2.events import EventSequence
-from farmrats2.phylodynamics import (
+from timetreelm.events import EventSequence
+from timetreelm.phylodynamics import (
     PHYLODEEP_FRACTION_SS_BOUNDS,
     PHYLODEEP_INCUBATION_RATIO_BOUNDS,
     PHYLODEEP_INFECTIOUS_PERIOD_BOUNDS,
@@ -59,7 +59,7 @@ from farmrats2.phylodynamics import (
     simulate_bdss,
     warp_newick,
 )
-from farmrats2.sbi import (
+from timetreelm.sbi import (
     evaluate_qmc_log_likelihood_matrix,
     load_conditional_checkpoint,
     per_event_kl_divergence,
@@ -67,8 +67,8 @@ from farmrats2.sbi import (
     summarize_qmc_posterior,
     train_conditional_pointer,
 )
-from farmrats2.training import TrainConfig, resolve_device
-from farmrats2.tree import newick_to_events
+from timetreelm.training import TrainConfig, resolve_device
+from timetreelm.tree import newick_to_events
 
 MODEL_NAMES = ("BD", "BDEI", "BDSS")
 

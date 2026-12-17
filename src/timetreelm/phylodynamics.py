@@ -21,8 +21,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from farmrats2.events import EventSequence
-from farmrats2.tree import TreeNode, parse_newick
+from timetreelm.events import EventSequence
+from timetreelm.tree import TreeNode, parse_newick
 
 # PhyloDeep LARGE-regime prior bounds (Voznica et al., Nat Commun 2022).
 PHYLODEEP_LARGE_TIPS = (200, 500)

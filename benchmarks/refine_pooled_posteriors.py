@@ -1,6 +1,6 @@
 """Refine the dimensionless posterior grid for pooled and large-tree posteriors.
 
-Audit item 15 (farmrats2-tex MS-AUDIT-2026-12-14.md): with 42 pooled bird clades, or
+Audit item 15 (timetreelm-tex MS-AUDIT-2026-12-14.md): with 42 pooled bird clades, or
 one large tree, the default 32-192 point Sobol grids put almost all posterior weight
 on one point (ESS near 1), so the reported means and 90% CIs are grid artifacts.
 
@@ -29,7 +29,7 @@ about 1300, 430 and 140 for d = 1, 2, 3 with the default 4096 final points.
 Birds are refined both per clade and pooled over the 42 clades; both slice the same
 per-tree evaluations of the dense stage.
 
-Run from the farmrats2 repo root:
+Run from the timetreelm repo root:
     python -m benchmarks.refine_pooled_posteriors --out results/refined_posteriors.json
 """
 
@@ -59,14 +59,14 @@ from benchmarks.macroevolution_trophy_a import (
     r_phylo_to_tree,
     summarize_weighted,
 )
-from farmrats2.conditional import EnsembleConditionalPointer
-from farmrats2.macroevolution import (
+from timetreelm.conditional import EnsembleConditionalPointer
+from timetreelm.macroevolution import (
     newick_to_isochronous_timetree,
     tree_to_isochronous_timetree,
 )
-from farmrats2.sbi import load_conditional_checkpoint
-from farmrats2.timetree_model import EnsembleTimingDecoder, load_timing_checkpoint
-from farmrats2.training import resolve_device
+from timetreelm.sbi import load_conditional_checkpoint
+from timetreelm.timetree_model import EnsembleTimingDecoder, load_timing_checkpoint
+from timetreelm.training import resolve_device
 
 SHAPE_MODELS = ("CRBD", "Protracted", "ClaDS", "ADS")
 

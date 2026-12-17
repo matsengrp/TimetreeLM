@@ -10,20 +10,20 @@ import numpy as np
 import pytest
 import torch
 
-from farmrats2.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
-from farmrats2.events import (
+from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.events import (
     enumerate_event_sequences,
     neutral_joint_log_prob,
     sample_neutral,
 )
-from farmrats2.sbi import (
+from timetreelm.sbi import (
     bartlett_score_check,
     estimate_mle,
     multi_tree_log_likelihood_grid,
     posterior_from_log_likelihood_grid,
 )
-from farmrats2.shim import events_to_f_matrix
-from farmrats2.simulators import (
+from timetreelm.shim import events_to_f_matrix
+from timetreelm.simulators import (
     aldous_beta_log_prob,
     aldous_beta_sample,
     dc_log_prob,

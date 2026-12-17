@@ -3,7 +3,7 @@
 Reads PhyloDeep's published Fig_3 / Supp_Table_5 datasets (cleaning Excel UTF-7
 column/value artifacts) and runs batched live PhyloDeep CNN-CBLV / FFNN-SS
 inference via a single subprocess call into the isolated PhyloDeep venv so that
-farmrats2 core has zero TensorFlow/ete3 dependency.
+timetreelm core has zero TensorFlow/ete3 dependency.
 """
 
 from __future__ import annotations

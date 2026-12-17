@@ -1,17 +1,17 @@
 """FARMRATS2: Event-level parent-pointer models for ranked tree shapes."""
 
-from farmrats2.conditional import (
+from timetreelm.conditional import (
     ConditionalFarmratsPointer,
     ConditionalPointerConfig,
     EnsembleConditionalPointer,
 )
-from farmrats2.diagnostics import (
+from timetreelm.diagnostics import (
     DiagnosticGrids,
     compute_diagnostic_grids,
     plot_dataset_comparison_heatmaps,
     plot_diagnostic_heatmaps,
 )
-from farmrats2.events import (
+from timetreelm.events import (
     EventSequence,
     admissible_diagonal_steps,
     ballot_diagonal_log_odds,
@@ -27,13 +27,13 @@ from farmrats2.events import (
     sample_neutral,
     sequence_length,
 )
-from farmrats2.hazards import (
+from timetreelm.hazards import (
     cell_hazards_to_q,
     event_conditionals_to_cell_grid,
     neutral_cell_hazards,
     q_to_cell_hazards,
 )
-from farmrats2.macroevolution import (
+from timetreelm.macroevolution import (
     cherry_count,
     colless_index,
     newick_to_isochronous_timetree,
@@ -49,8 +49,8 @@ from farmrats2.macroevolution import (
     yule_labeled_timetree_log_density,
     yule_unlabeled_timetree_log_density,
 )
-from farmrats2.model import FarmratsPointer, PointerConfig
-from farmrats2.phylodynamics import (
+from timetreelm.model import FarmratsPointer, PointerConfig
+from timetreelm.phylodynamics import (
     SimulatedTimetree,
     bd_labeled_timetree_log_density,
     bd_prob_reach_n,
@@ -65,7 +65,7 @@ from farmrats2.phylodynamics import (
     warp_newick,
     warp_tree_times,
 )
-from farmrats2.sbi import (
+from timetreelm.sbi import (
     BartlettDiagnostics,
     ConditionalEventDataset,
     PerEventKLResult,
@@ -83,7 +83,7 @@ from farmrats2.sbi import (
     summarize_qmc_posterior,
     train_conditional_pointer,
 )
-from farmrats2.simulators import (
+from timetreelm.simulators import (
     aldous_beta_log_prob,
     aldous_beta_sample,
     dc_log_prob,
@@ -91,7 +91,7 @@ from farmrats2.simulators import (
     parametric_pointer_log_prob,
     parametric_pointer_sample,
 )
-from farmrats2.timetree import (
+from timetreelm.timetree import (
     Timetree,
     TimetreeBatch,
     collate_timetrees,
@@ -100,7 +100,7 @@ from farmrats2.timetree import (
     timetree_to_newick,
     timetree_to_tree,
 )
-from farmrats2.timetree_model import (
+from timetreelm.timetree_model import (
     ConditionalTimetreeDataset,
     ConditionalTimingDecoder,
     EnsembleTimingDecoder,
@@ -114,13 +114,13 @@ from farmrats2.timetree_model import (
     save_timing_checkpoint,
     train_timing_decoder,
 )
-from farmrats2.tokenizer import (
+from timetreelm.tokenizer import (
     EventBatch,
     EventDataset,
     collate_events,
     tokenize_event_sequence,
 )
-from farmrats2.training import (
+from timetreelm.training import (
     TrainConfig,
     TrainResult,
     evaluate_nll,
@@ -129,7 +129,7 @@ from farmrats2.training import (
     save_checkpoint,
     train_pointer_model,
 )
-from farmrats2.tree import (
+from timetreelm.tree import (
     TreeNode,
     clip_trifurcation,
     events_to_tree,

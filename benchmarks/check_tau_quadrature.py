@@ -12,7 +12,7 @@ log-evidence difference.
 It also reports whether the posterior mass touches a wall of the local box that is
 not a wall of the prior box.
 
-Run from the farmrats2 repo root:
+Run from the timetreelm repo root:
     python -m benchmarks.check_tau_quadrature --empirical-json E.json \
         --birds-json A.json B.json --out tau_check.json
 """
@@ -37,7 +37,7 @@ from benchmarks.refine_pooled_posteriors import (
     summarize,
     wall_mass,
 )
-from farmrats2.training import resolve_device
+from timetreelm.training import resolve_device
 
 
 def best_box(target: dict, m: str) -> tuple[np.ndarray, np.ndarray]:

@@ -12,7 +12,11 @@ from __future__ import annotations
 
 import torch
 
-from farmrats2.events import EventSequence, is_diagonal_nontrivial, replay_open_lineages
+from timetreelm.events import (
+    EventSequence,
+    is_diagonal_nontrivial,
+    replay_open_lineages,
+)
 
 
 def q_to_cell_hazards(

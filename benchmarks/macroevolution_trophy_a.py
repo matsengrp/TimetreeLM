@@ -50,13 +50,13 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from benchmarks.phylodeep_track_a import regression_metrics
-from farmrats2.conditional import (
+from timetreelm.conditional import (
     ConditionalFarmratsPointer,
     ConditionalPointerConfig,
     EnsembleConditionalPointer,
 )
-from farmrats2.events import neutral_joint_log_prob
-from farmrats2.macroevolution import (
+from timetreelm.events import neutral_joint_log_prob
+from timetreelm.macroevolution import (
     colless_index,
     newick_to_isochronous_timetree,
     pybus_harvey_gamma,
@@ -69,19 +69,19 @@ from farmrats2.macroevolution import (
     tree_to_isochronous_timetree,
     warp_isochronous_timetree,
 )
-from farmrats2.phylodynamics import power_clock_warp
-from farmrats2.sbi import (
+from timetreelm.phylodynamics import power_clock_warp
+from timetreelm.sbi import (
     load_conditional_checkpoint,
     per_event_kl_divergence,
     save_conditional_checkpoint,
     train_conditional_pointer,
 )
-from farmrats2.timetree import (
+from timetreelm.timetree import (
     Timetree,
     collate_timetrees,
     prepare_timetree_example,
 )
-from farmrats2.timetree_model import (
+from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
     EnsembleTimingDecoder,
     ShapeFirstTimetreeModel,
@@ -91,8 +91,8 @@ from farmrats2.timetree_model import (
     save_timing_checkpoint,
     train_timing_decoder,
 )
-from farmrats2.tokenizer import collate_events, prepare_event_example
-from farmrats2.training import TrainConfig, resolve_device
+from timetreelm.tokenizer import collate_events, prepare_event_example
+from timetreelm.training import TrainConfig, resolve_device
 
 MACRO_MODELS = ("CRBD", "DD", "Protracted", "ClaDS")
 MIN_TIPS = 50

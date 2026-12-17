@@ -8,7 +8,7 @@ import pytest
 import torch
 
 from benchmarks.macroevolution_trophy_a import evaluate_macro_model_on_trees
-from farmrats2.macroevolution import simulate_crbd
+from timetreelm.macroevolution import simulate_crbd
 
 
 class YuleTiming(torch.nn.Module):

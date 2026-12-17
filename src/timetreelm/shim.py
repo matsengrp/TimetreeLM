@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import torch
 
-from farmrats2.events import (
+from timetreelm.events import (
     EventSequence,
     is_diagonal_nontrivial,
     replay_open_lineages,
 )
-from farmrats2.hazards import cell_hazards_to_q
+from timetreelm.hazards import cell_hazards_to_q
 
 
 def events_to_d_matrix(

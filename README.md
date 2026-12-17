@@ -1,26 +1,30 @@
-# farmrats2
+# TimetreeLM (`timetreelm`)
 
-Event-level parent-pointer autoregressive modeling of ranked tree shapes (`FARMRATS-Pointer`).
+Probabilistic language model for unlabeled isochronous and heterochronous phylogenetic ranked tree shapes and timetrees.
 
-`farmrats2` implements the $O(n)$-event parent-pointer representation of isochronous and fully heterochronous ranked tree shapes, its exact discrete-hazard equivalence with lexicographic $\mathbf{F}$-matrix autoregressive models, exact neutral zero-initialization, diagnostic lower-triangular heatmaps, and an $O(n^2)$ causal pointer transformer with KV-cached sampling.
+`timetreelm` implements the $O(n)$-event parent-pointer representation of isochronous and fully heterochronous ranked tree shapes, its exact discrete-hazard equivalence with lexicographic $\mathbf{F}$-matrix autoregressive models, exact neutral zero-initialization, shape-time waiting-time decoding, diagnostic lower-triangular heatmaps, and an $O(n^2)$ causal pointer transformer with KV-cached sampling. Machine-checked Lean 4 proofs of the discrete combinatorial core live in [`lean/`](lean/README.md).
 
 ## Package Layout
 
-Core modules operate directly in event space without constructing $\mathbf{F}$-matrices; $\mathbf{F}$-matrix conversions and bridges to the reference `farmrats` package are isolated in `farmrats2.shim`.
+Core modules operate directly in event space without constructing $\mathbf{F}$-matrices; $\mathbf{F}$-matrix conversions and bridges to the reference cell-level `farmrats` package are isolated in `timetreelm.shim`.
 
 | Module | Responsibility |
 | --- | --- |
-| `farmrats2.events` | Validated `EventSequence` ($\mathcal{S}_n$), open-lineage dynamics $D_{i,j}$, enumeration, exact neutral law $q^{\mathrm{neut}}$, ballot-number diagonal law, and neutral sampling |
-| `farmrats2.tree` | Pure-Python Newick parser and direct ranked tree $\leftrightarrow$ `EventSequence` conversion |
-| `farmrats2.hazards` | Exact discrete hazard telescoping ($q \leftrightarrow p_{i,j}$) and neutral cell hazards |
-| `farmrats2.tokenizer` | 7-feature causal event tokenizer ($\mathbf{u}_0, \dots, \mathbf{u}_{m-2}$) and variable-tip batching (`EventBatch`, `EventDataset`) |
-| `farmrats2.model` | `FarmratsPointer` causal Transformer backbone, neutral-residual `PointerHead` ($W_Q = 0$ init), `DiagonalHead` (uniform or ballot init), and $O(n^2)$ KV-cached `sample()` |
-| `farmrats2.training` | Maximum-likelihood training loop, NLL evaluation, and self-describing checkpoints |
-| `farmrats2.diagnostics` | Lower-triangular heatmaps: direct $q_\phi/r_\phi$, neutral-deviation $\log(q_\phi/q^{\mathrm{neut}})$, and hazard-recovered cell $p_{\phi,i,j}$ and $\log P_\phi(F_{i,j}\mid F_{<(i,j)})$ |
-| `farmrats2.conditional` | `ConditionalFarmratsPointer` (AdaLN/FiLM conditioned neural likelihood $P_\phi(\mathbf{s}\mid n, M, \theta)$ with KV-cached sampling) |
-| `farmrats2.simulators` | Parametric ranked tree-shape simulators & exact likelihoods: Ranked Aldous $\beta$-splitting, Discriminatory Coalescent $(d, p)$, and 4D parametric pointer model |
-| `farmrats2.sbi` | Amortized conditional NLE training, multi-$K$ grid posteriors, autodiff surrogate MLE, and Bartlett score/Hessian calibration diagnostics |
-| `farmrats2.shim` | Isolated $\Phi / \Psi$ ($\mathcal{F}_n \leftrightarrow \mathcal{S}_n$) bijection, non-trivial cell indexing, and exact conditional extraction from lexicographic `farmrats` cell-level models |
+| `timetreelm.events` | Validated `EventSequence` ($\mathcal{S}_n$), open-lineage dynamics $D_{i,j}$, enumeration, exact neutral law $q^{\mathrm{neut}}$, ballot-number diagonal law, and neutral sampling |
+| `timetreelm.tree` | Pure-Python Newick parser and direct ranked tree $\leftrightarrow$ `EventSequence` conversion |
+| `timetreelm.hazards` | Exact discrete hazard telescoping ($q \leftrightarrow p_{i,j}$) and neutral cell hazards |
+| `timetreelm.tokenizer` | 7-feature causal event tokenizer ($\mathbf{u}_0, \dots, \mathbf{u}_{m-2}$) and variable-tip batching (`EventBatch`, `EventDataset`) |
+| `timetreelm.model` | `FarmratsPointer` causal Transformer backbone, neutral-residual `PointerHead` ($W_Q = 0$ init), `DiagonalHead` (uniform or ballot init), and $O(n^2)$ KV-cached `sample()` |
+| `timetreelm.training` | Maximum-likelihood training loop, NLL evaluation, and self-describing checkpoints |
+| `timetreelm.diagnostics` | Lower-triangular heatmaps: direct $q_\phi/r_\phi$, neutral-deviation $\log(q_\phi/q^{\mathrm{neut}})$, and hazard-recovered cell $p_{\phi,i,j}$ and $\log P_\phi(F_{i,j}\mid F_{<(i,j)})$ |
+| `timetreelm.conditional` | `ConditionalFarmratsPointer` (AdaLN/FiLM conditioned neural likelihood $P_\phi(\mathbf{s}\mid n, M, \theta)$ with KV-cached sampling) |
+| `timetreelm.timetree` | Unlabeled timetree representation (`Timetree`), inter-event intervals, and exact dimensional scaling |
+| `timetreelm.timetree_model` | Shape-conditioned waiting-time encoder--decoder (`ConditionalTimingDecoder`) and joint shape-time timetree likelihood |
+| `timetreelm.simulators` | Parametric ranked tree-shape simulators & exact likelihoods: Ranked Aldous $\beta$-splitting, Discriminatory Coalescent $(d, p)$, and 4D parametric pointer model |
+| `timetreelm.phylodynamics` | Viral phylodynamics simulators (BD, BDEI, BDSS) and exact Stadler unlabeled birth--death density |
+| `timetreelm.macroevolution` | Macroevolutionary simulators (CRBD, DD, Protracted, ClaDS, ADS) and scale-free $\log\tau$ quadrature |
+| `timetreelm.sbi` | Amortized conditional NLE training, multi-$K$ grid posteriors, autodiff surrogate MLE, and Bartlett score/Hessian calibration diagnostics |
+| `timetreelm.shim` | Isolated $\Phi / \Psi$ ($\mathcal{F}_n \leftrightarrow \mathcal{S}_n$) bijection, non-trivial cell indexing, and exact conditional extraction from lexicographic `farmrats` cell-level models |
 
 ## Installation
 
@@ -40,7 +44,7 @@ uv pip install --no-deps -e ../farmrats
 
 ```python
 import numpy as np
-from farmrats2 import (
+from timetreelm import (
     FarmratsPointer,
     PointerConfig,
     TrainConfig,
@@ -84,7 +88,7 @@ pytest -v
 
 ### 2. Empirical NLL Parity (`benchmarks/nll_parity.py`)
 
-Held-out negative log-likelihood (nats / tree, lower is better) on heterochronous benchmarks. Every model rerun here trains with no validation set and is scored at its final epoch (rerun 2026-12-14 at `846db07` on an RTX PRO 6000; JSONs in `matsengrp/timetreelm-experiments` `results/nll_parity/`). Cells marked PR #53 are the earlier published `farmrats` reference runs.
+Held-out negative log-likelihood (nats / tree, lower is better) on heterochronous benchmarks. Every model rerun here trains with no validation set and is scored at its final epoch (rerun 2026-12-14 at `846db07` on an RTX PRO 6000; JSONs in `matsengrp/TimetreeLM-experiments` `results/nll_parity/`). Cells marked PR #53 are the earlier published `farmrats` reference runs.
 
 | Benchmark | Ground Truth | Cell-Level Lex (`xf_shared_shared_vt` / `xf_binary_vt`) | `FARMRATS-Pointer` (`d=64, L=3`) |
 | --- | :---: | :---: | :---: |

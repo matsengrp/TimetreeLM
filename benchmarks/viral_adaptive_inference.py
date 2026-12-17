@@ -1,8 +1,8 @@
 """Unified fp32 pooled adaptive-tau and Sobol box-refinement inference for viral models.
 
-Implements matsengrp/farmrats2#2, bringing Track B (B1 single trees, B2 multi-K pooling,
+Implements matsengrp/timetreelm#2, bringing Track B (B1 single trees, B2 multi-K pooling,
 and empirical viral trees such as Zurich HIV-1) onto the same adaptive-tau + box-refinement
-paradigm introduced for macroevolution in matsengrp/farmrats2#1:
+paradigm introduced for macroevolution in matsengrp/timetreelm#1:
 
 1. At every dimensionless parameter point eta, integrate out the shared infectious period
    tau = 1 / gamma in u = log(tau) on [log(tau_lo), log(tau_hi)] under the exact
@@ -31,20 +31,20 @@ import numpy as np
 import torch
 from scipy.stats import qmc
 
-from farmrats2.phylodynamics import (
+from timetreelm.phylodynamics import (
     PHYLODEEP_FRACTION_SS_BOUNDS,
     PHYLODEEP_INCUBATION_RATIO_BOUNDS,
     PHYLODEEP_INFECTIOUS_PERIOD_BOUNDS,
     PHYLODEEP_R0_BOUNDS,
     PHYLODEEP_X_TRANSMISSION_BOUNDS,
 )
-from farmrats2.timetree import Timetree, collate_timetrees, prepare_timetree_example
-from farmrats2.timetree_model import (
+from timetreelm.timetree import Timetree, collate_timetrees, prepare_timetree_example
+from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
     EnsembleTimingDecoder,
     ShapeFirstTimetreeModel,
 )
-from farmrats2.tokenizer import collate_events, prepare_event_example
+from timetreelm.tokenizer import collate_events, prepare_event_example
 
 VIRAL_DIMLESS_BOUNDS: dict[str, tuple[tuple[float, float], ...]] = {
     "BD": (PHYLODEEP_R0_BOUNDS,),
@@ -351,7 +351,7 @@ def _pack_full_theta(
 
 def _expand_event_batch(b1, n: int):
     """Zero-copy GPU expand of a single-tree EventBatch to batch size n."""
-    from farmrats2.tokenizer import EventBatch
+    from timetreelm.tokenizer import EventBatch
 
     return EventBatch(
         tokens=b1.tokens.expand(n, -1, -1),
@@ -371,7 +371,7 @@ def _expand_event_batch(b1, n: int):
 
 def _expand_timetree_batch(b1, n: int):
     """Zero-copy GPU expand of a single-tree TimetreeBatch to batch size n."""
-    from farmrats2.timetree import TimetreeBatch
+    from timetreelm.timetree import TimetreeBatch
 
     return TimetreeBatch(
         shape_tokens=b1.shape_tokens.expand(n, -1, -1),

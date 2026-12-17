@@ -14,7 +14,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from farmrats2.events import (
+from timetreelm.events import (
     EventSequence,
     ballot_diagonal_log_odds,
     is_diagonal_nontrivial,

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import torch
 
-from farmrats2.events import (
+from timetreelm.events import (
     EventSequence,
     ballot_diagonal_log_prob,
     ballot_diagonal_prob_minus,
@@ -19,14 +19,14 @@ from farmrats2.events import (
     replay_open_lineages,
     sample_neutral,
 )
-from farmrats2.hazards import event_conditionals_to_cell_grid, q_to_cell_hazards
-from farmrats2.shim import (
+from timetreelm.hazards import event_conditionals_to_cell_grid, q_to_cell_hazards
+from timetreelm.shim import (
     events_to_d_matrix,
     events_to_f_matrix,
     f_matrix_to_events,
     nontrivial_entries,
 )
-from farmrats2.tree import events_to_tree, newick_to_events, tree_to_events
+from timetreelm.tree import events_to_tree, newick_to_events, tree_to_events
 
 
 def test_worked_4_leaf_example_tables_1_to_3() -> None:

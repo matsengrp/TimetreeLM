@@ -6,13 +6,13 @@ import numpy as np
 import pytest
 import torch
 
-from farmrats2.events import (
+from timetreelm.events import (
     is_diagonal_nontrivial,
     neutral_parent_probs,
     replay_open_lineages,
     sample_neutral,
 )
-from farmrats2.hazards import (
+from timetreelm.hazards import (
     cell_hazards_to_q,
     event_conditionals_to_cell_grid,
     neutral_cell_hazards,

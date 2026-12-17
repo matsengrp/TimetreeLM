@@ -50,8 +50,8 @@ from benchmarks.viral_adaptive_inference import (
     NeuralViralGroupEvaluator,
     refine_viral_group_posterior,
 )
-from farmrats2.conditional import EnsembleConditionalPointer
-from farmrats2.phylodynamics import (
+from timetreelm.conditional import EnsembleConditionalPointer
+from timetreelm.phylodynamics import (
     PHYLODEEP_FRACTION_SS_BOUNDS,
     PHYLODEEP_INCUBATION_RATIO_BOUNDS,
     PHYLODEEP_INFECTIOUS_PERIOD_BOUNDS,
@@ -65,15 +65,15 @@ from farmrats2.phylodynamics import (
     simulate_bdei,
     simulate_bdss,
 )
-from farmrats2.sbi import load_conditional_checkpoint
-from farmrats2.timetree import (
+from timetreelm.sbi import load_conditional_checkpoint
+from timetreelm.timetree import (
     Timetree,
     collate_timetrees,
     newick_to_timetree,
     prepare_timetree_example,
     simulated_to_timetree,
 )
-from farmrats2.timetree_model import (
+from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
     EnsembleTimingDecoder,
     ShapeFirstTimetreeModel,
@@ -83,8 +83,8 @@ from farmrats2.timetree_model import (
     save_timing_checkpoint,
     train_timing_decoder,
 )
-from farmrats2.tokenizer import collate_events, prepare_event_example
-from farmrats2.training import TrainConfig, resolve_device
+from timetreelm.tokenizer import collate_events, prepare_event_example
+from timetreelm.training import TrainConfig, resolve_device
 
 MODEL_NAMES = ("BD", "BDEI", "BDSS")
 

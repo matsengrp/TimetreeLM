@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "farmrats2"
+name = "timetreelm"
 version = "0.1.0"
-description = "Event-level parent-pointer autoregressive models for ranked tree shapes (FARMRATS-Pointer)"
+description = "Probabilistic language model for phylogenetic timetrees (TimetreeLM)"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
@@ -28,7 +28,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/farmrats2"]
+packages = ["src/timetreelm"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
