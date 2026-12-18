@@ -1,6 +1,6 @@
 """Trophy A: Isochronous Macroevolutionary Shape-First NLE (de-la-Pena2026-dz + Maliet2018-bm).
 
-Applies FARMRATS-SBI (isochronous ConditionalFarmratsPointer + ConditionalTimingDecoder)
+Applies TimetreeLM (isochronous ConditionalShapeLM + ConditionalTimingDecoder)
 across four canonical macroevolutionary diversification models (n in [50, 700]):
   - CRBD (Constant-Rate Birth-Death; exact lineage-exchangeable null control, I_shape == 0)
   - DD   (Diversity-Dependent Diversification; exchangeable slowdown control, I_shape == 0)
@@ -51,9 +51,9 @@ import matplotlib.pyplot as plt
 
 from benchmarks.phylodeep_track_a import regression_metrics
 from timetreelm.conditional import (
-    ConditionalFarmratsPointer,
-    ConditionalPointerConfig,
-    EnsembleConditionalPointer,
+    ConditionalShapeLM,
+    ConditionalShapeLMConfig,
+    EnsembleConditionalShapeLM,
 )
 from timetreelm.events import neutral_joint_log_prob
 from timetreelm.macroevolution import (
@@ -74,7 +74,7 @@ from timetreelm.sbi import (
     load_conditional_checkpoint,
     per_event_kl_divergence,
     save_conditional_checkpoint,
-    train_conditional_pointer,
+    train_conditional_shape_lm,
 )
 from timetreelm.timetree import (
     Timetree,
@@ -84,7 +84,7 @@ from timetreelm.timetree import (
 from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
     EnsembleTimingDecoder,
-    ShapeFirstTimetreeModel,
+    TimetreeLM,
     TimingDecoderConfig,
     load_timing_checkpoint,
     nested_fisher_decomposition,
@@ -100,7 +100,7 @@ MAX_TIPS = 700
 
 # Model parameter boxes (last index of full theta is ALWAYS timescale tau = 1 / lam0).
 # Exchangeable models (CRBD, DD) use exact analytical Yule shape log-prob (neutral_joint_log_prob),
-# while non-exchangeable models (Protracted, ClaDS) learn ConditionalFarmratsPointer(isochronous=True).
+# while non-exchangeable models (Protracted, ClaDS) learn ConditionalShapeLM(isochronous=True).
 MACRO_SPECS: dict[str, dict[str, Any]] = {
     "CRBD": {
         "exchangeable_shape": True,
@@ -298,16 +298,16 @@ def get_or_train_macro_models(
     seed: int,
     device: torch.device,
 ) -> tuple[
-    dict[str, ConditionalFarmratsPointer | EnsembleConditionalPointer | None],
+    dict[str, ConditionalShapeLM | EnsembleConditionalShapeLM | None],
     dict[str, ConditionalTimingDecoder | EnsembleTimingDecoder],
-    ConditionalFarmratsPointer,
+    ConditionalShapeLM,
     dict[str, Any],
 ]:
     ckpt_dir = out_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     shape_models: dict[
-        str, ConditionalFarmratsPointer | EnsembleConditionalPointer | None
+        str, ConditionalShapeLM | EnsembleConditionalShapeLM | None
     ] = {}
     timing_models: dict[str, ConditionalTimingDecoder | EnsembleTimingDecoder] = {}
     meta: dict[str, Any] = {}
@@ -323,14 +323,14 @@ def get_or_train_macro_models(
             shape_models[m] = None
         else:
             s_paths = _macro_ckpt_paths(ckpt_dir, f"{m}_iso_shape", n_ensemble)
-            s_members: list[ConditionalFarmratsPointer] = []
+            s_members: list[ConditionalShapeLM] = []
             s_metas: list[dict[str, Any]] = []
             for ens_idx, s_ckpt in enumerate(s_paths):
                 if s_ckpt.exists():
                     print(f"[Shape] Loading {s_ckpt}")
                     sm, s_extra = load_conditional_checkpoint(s_ckpt, device=device)
                 else:
-                    cfg = ConditionalPointerConfig(
+                    cfg = ConditionalShapeLMConfig(
                         theta_dim=spec["shape_dim"],
                         isochronous=True,
                         d_model=d_model,
@@ -340,13 +340,13 @@ def get_or_train_macro_models(
                         d_rel=32,
                         dropout=0.05,
                     )
-                    sm = ConditionalFarmratsPointer(cfg)
+                    sm = ConditionalShapeLM(cfg)
                     print(
                         f"[Train Shape] {m:10s} [ens {ens_idx + 1}/{n_ensemble}] "
                         f"(iso, dim={spec['shape_dim']}, "
                         f"params={sm.num_parameters():,}, epochs={shape_epochs})..."
                     )
-                    res = train_conditional_pointer(
+                    res = train_conditional_shape_lm(
                         sm,
                         [t.seq for t in ds["train_tts"]],
                         ds["train_thetas"][:, :-1],
@@ -382,7 +382,7 @@ def get_or_train_macro_models(
             shape_models[m] = (
                 s_members[0]
                 if n_ensemble == 1
-                else EnsembleConditionalPointer(s_members).eval()
+                else EnsembleConditionalShapeLM(s_members).eval()
             )
             meta[m]["shape"] = (
                 s_metas[0]
@@ -472,14 +472,14 @@ def get_or_train_macro_models(
             }
         )
 
-    # 3. Gate G1 Control: train a ConditionalFarmratsPointer on CRBD to verify KL(CRBD || Yule) ~= 0!
+    # 3. Gate G1 Control: train a ConditionalShapeLM on CRBD to verify KL(CRBD || Yule) ~= 0!
     ctrl_ckpt = ckpt_dir / "CRBD_shape_control.pt"
     if ctrl_ckpt.exists():
         crbd_shape_ctrl, ctrl_extra = load_conditional_checkpoint(
             ctrl_ckpt, device=device
         )
     else:
-        ctrl_cfg = ConditionalPointerConfig(
+        ctrl_cfg = ConditionalShapeLMConfig(
             theta_dim=1,
             isochronous=True,
             d_model=d_model,
@@ -489,9 +489,9 @@ def get_or_train_macro_models(
             d_rel=32,
             dropout=0.05,
         )
-        crbd_shape_ctrl = ConditionalFarmratsPointer(ctrl_cfg)
+        crbd_shape_ctrl = ConditionalShapeLM(ctrl_cfg)
         print("[Train Control] CRBD isochronous shape control (Gate G1)...")
-        res_c = train_conditional_pointer(
+        res_c = train_conditional_shape_lm(
             crbd_shape_ctrl,
             [t.seq for t in datasets["CRBD"]["train_tts"]],
             datasets["CRBD"]["train_thetas"][:, :-1],
@@ -574,7 +574,7 @@ def _dimless_sobol_grid(model_name: str, seed: int = 0) -> np.ndarray:
 @torch.no_grad()
 def evaluate_macro_model_on_trees(
     model_name: str,
-    shape_model: ConditionalFarmratsPointer | None,
+    shape_model: ConditionalShapeLM | None,
     timing_model: ConditionalTimingDecoder,
     timetrees: list[Timetree],
     *,
@@ -723,9 +723,9 @@ def evaluate_macro_model_on_trees(
 
 
 def run_experiment_m1_m2(
-    shape_models: dict[str, ConditionalFarmratsPointer | None],
+    shape_models: dict[str, ConditionalShapeLM | None],
     timing_models: dict[str, ConditionalTimingDecoder],
-    crbd_shape_ctrl: ConditionalFarmratsPointer,
+    crbd_shape_ctrl: ConditionalShapeLM,
     datasets: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     print("\n=== Experiment M1: Gate G1 Control, 4-Way Model Selection & Recovery ===")
@@ -733,7 +733,7 @@ def run_experiment_m1_m2(
     # 1. Gate G1 Control: KL(CRBD_trained_shape || exact Yule) on held-out CRBD trees.
     crbd_test_tts = datasets["CRBD"]["test_tts"]
     crbd_test_th = datasets["CRBD"]["test_thetas"][:, :-1]
-    yule_zero = ConditionalFarmratsPointer(crbd_shape_ctrl.config).to(
+    yule_zero = ConditionalShapeLM(crbd_shape_ctrl.config).to(
         crbd_shape_ctrl.current_device()
     )
     yule_zero.eval()
@@ -938,7 +938,7 @@ def run_experiment_m1_m2(
 
 
 def run_experiment_m3_de_la_pena(
-    shape_models: dict[str, ConditionalFarmratsPointer | None],
+    shape_models: dict[str, ConditionalShapeLM | None],
     timing_models: dict[str, ConditionalTimingDecoder],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     print("\n=== Experiment M3: Resolving de-la-Pena2026-dz Empirical Clades ===")
@@ -1019,7 +1019,7 @@ def run_experiment_m3_de_la_pena(
         clads_pass = cl_q025 <= emp_colless <= cl_q975
 
         # Per-event KL localization: KL(ClaDS || Yule) along normalized depth i/m!
-        yule_zero = ConditionalFarmratsPointer(shape_models["ClaDS"].config).to(  # type: ignore[union-attr]
+        yule_zero = ConditionalShapeLM(shape_models["ClaDS"].config).to(  # type: ignore[union-attr]
             shape_models["ClaDS"].current_device()  # type: ignore[union-attr]
         )
         yule_zero.eval()
@@ -1123,7 +1123,7 @@ def run_experiment_m3_de_la_pena(
 
 
 def run_experiment_m4_birds(
-    shape_models: dict[str, ConditionalFarmratsPointer | None],
+    shape_models: dict[str, ConditionalShapeLM | None],
     timing_models: dict[str, ConditionalTimingDecoder],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     print(
@@ -1309,7 +1309,7 @@ def run_experiment_m4_birds(
 
 
 def run_experiment_m5_fisher(
-    shape_models: dict[str, ConditionalFarmratsPointer | None],
+    shape_models: dict[str, ConditionalShapeLM | None],
     timing_models: dict[str, ConditionalTimingDecoder],
     *,
     n_trees: int = 40,
@@ -1337,7 +1337,7 @@ def run_experiment_m5_fisher(
     ]:
         sm = shape_models[m_name]
         assert sm is not None
-        joint = ShapeFirstTimetreeModel(
+        joint = TimetreeLM(
             sm,
             timing_models[m_name],
             shape_param_indices=tuple(range(len(names) - 1)),
@@ -1430,7 +1430,7 @@ def make_trophy_a_plots(
     fig.savefig(plots_dir / "trophy_a_de_la_pena_resolution.png", dpi=180)
     plt.close(fig)
 
-    # 2. 42 Jetz Bird Clades: FARMRATS-SBI vs Published Maliet ClaDS2 MCMC MAPs
+    # 2. 42 Jetz Bird Clades: TimetreeLM vs Published Maliet ClaDS2 MCMC MAPs
     fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.2))
     mal = m4_cache["maliet"]
     ff = m4_cache["farmrats_full"]
@@ -1450,7 +1450,7 @@ def make_trophy_a_plots(
     )
     axes[0].plot([0, 0.9], [0, 0.9], "k--", lw=1.2)
     axes[0].set_xlabel("Maliet et al. ClaDS2 MCMC MAP $\\sigma$")
-    axes[0].set_ylabel("FARMRATS-SBI Posterior Mean $\\sigma$")
+    axes[0].set_ylabel("TimetreeLM Posterior Mean $\\sigma$")
     axes[0].set_title(
         f"42 Jetz Bird Clades: Rate Variance $\\sigma$\n"
         f"(Full $r={m4_summary['correlation_vs_maliet_mcmc']['sigma_full_r']:.2f}$, "
@@ -1462,7 +1462,7 @@ def make_trophy_a_plots(
     axes[1].scatter(mal[:, 1], ff[:, 1], s=32, color="#1b9e77", alpha=0.8)
     axes[1].plot([0.4, 1.05], [0.4, 1.05], "k--", lw=1.2)
     axes[1].set_xlabel("Maliet et al. ClaDS2 MCMC MAP $\\alpha$")
-    axes[1].set_ylabel("FARMRATS-SBI Posterior Mean $\\alpha$")
+    axes[1].set_ylabel("TimetreeLM Posterior Mean $\\alpha$")
     axes[1].set_title(
         f"42 Jetz Bird Clades: Shift Trend $\\alpha$\n"
         f"($r={m4_summary['correlation_vs_maliet_mcmc']['alpha_full_r']:.2f}$)"
@@ -1476,7 +1476,7 @@ def make_trophy_a_plots(
     hi = max(float(np.log10(mal[:, 3]).max()), float(np.log10(ff[:, 3]).max()))
     axes[2].plot([lo, hi], [lo, hi], "k--", lw=1.2)
     axes[2].set_xlabel("Maliet et al. $\\log_{10}(\\lambda_0)$")
-    axes[2].set_ylabel("FARMRATS-SBI $\\log_{10}(\\lambda_0)$")
+    axes[2].set_ylabel("TimetreeLM $\\log_{10}(\\lambda_0)$")
     axes[2].set_title(
         f"42 Jetz Bird Clades: Initial Rate $\\lambda_0$\n"
         f"($r={m4_summary['correlation_vs_maliet_mcmc']['log_lam0_full_r']:.2f}$)"

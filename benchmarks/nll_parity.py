@@ -9,7 +9,7 @@ Runs matched train/test evaluations across the three manuscript benchmark famili
 For every benchmark, trains both:
 - Reference lexicographic cell-level transformers from ../farmrats
   (xf_shared_shared_vt and xf_binary_vt with Traversal.LEXICOGRAPHIC)
-- Event-level FARMRATS-Pointer from timetreelm
+- Event-level ShapeLM from timetreelm
 on the exact same train/test split, reports held-out NLL and wall-clock training time,
 and saves diagnostic heatmaps.
 """
@@ -42,9 +42,9 @@ from timetreelm.diagnostics import (
     plot_diagnostic_heatmaps,
 )
 from timetreelm.events import EventSequence
-from timetreelm.model import FarmratsPointer, PointerConfig
+from timetreelm.model import ShapeLM, ShapeLMConfig
 from timetreelm.shim import events_to_f_matrix, f_matrix_to_events, pad_f_matrix
-from timetreelm.training import TrainConfig, evaluate_nll, train_pointer_model
+from timetreelm.training import TrainConfig, evaluate_nll, train_shape_lm
 from timetreelm.tree import newick_to_events
 
 
@@ -153,17 +153,17 @@ def _train_ref_cell_model(
 
 def _train_pointer(
     name: str,
-    cfg: PointerConfig,
+    cfg: ShapeLMConfig,
     train_seqs: list[EventSequence],
     test_seqs: list[EventSequence],
     *,
     train_cfg: TrainConfig,
-) -> tuple[dict, FarmratsPointer]:
-    model = FarmratsPointer(cfg)
+) -> tuple[dict, ShapeLM]:
+    model = ShapeLM(cfg)
     init_test_nll = evaluate_nll(model, test_seqs, device=train_cfg.device)
     # No validation set: the final-epoch model is scored on the test set, as for the
     # cell-level baselines, so the test set never selects a checkpoint.
-    res = train_pointer_model(model, train_seqs, val_data=None, config=train_cfg)
+    res = train_shape_lm(model, train_seqs, val_data=None, config=train_cfg)
     train_nll = evaluate_nll(model, train_seqs, device=train_cfg.device)
     test_nll = evaluate_nll(model, test_seqs, device=train_cfg.device)
     summary = {
@@ -245,10 +245,10 @@ def run_beta_benchmark(
         rows.append(r)
         print(f"  {r}")
 
-    # FARMRATS-Pointer
+    # TimetreeLM ShapeLM
     ptr_res, _ = _train_pointer(
         "farmrats_pointer_d64_L3",
-        PointerConfig(isochronous=False, d_model=64, num_heads=4, num_layers=3),
+        ShapeLMConfig(isochronous=False, d_model=64, num_heads=4, num_layers=3),
         train_seqs,
         test_seqs,
         train_cfg=TrainConfig(
@@ -332,7 +332,7 @@ def run_grape_benchmark(
 
     ptr_res, ptr_model = _train_pointer(
         "farmrats_pointer_d64_L3",
-        PointerConfig(isochronous=False, d_model=64, num_heads=4, num_layers=3),
+        ShapeLMConfig(isochronous=False, d_model=64, num_heads=4, num_layers=3),
         train_seqs,
         test_seqs,
         train_cfg=TrainConfig(
@@ -432,7 +432,7 @@ def run_bcell_benchmark(
 
     ptr_res, ptr_model = _train_pointer(
         "farmrats_pointer_d64_L3",
-        PointerConfig(
+        ShapeLMConfig(
             isochronous=False, d_model=64, num_heads=4, num_layers=3, dropout=0.05
         ),
         train_seqs,

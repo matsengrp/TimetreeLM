@@ -1,4 +1,4 @@
-"""The FARMRATS-Pointer causal transformer architecture (Section 4.1).
+"""The TimetreeLM causal pointer-transformer architecture for ranked tree shapes.
 
 Implements:
 - Pre-norm causal Transformer backbone with pre-allocated KV-cache support for O(n^2)
@@ -31,8 +31,8 @@ DiagonalInit = Literal["uniform", "ballot"]
 
 
 @dataclass
-class PointerConfig:
-    """Configuration for FarmratsPointer."""
+class ShapeLMConfig:
+    """Configuration for ShapeLM."""
 
     isochronous: bool = False
     d_model: int = 64
@@ -430,16 +430,16 @@ def _ballot_log_odds_tensor(
     return out
 
 
-class FarmratsPointer(nn.Module):
+class ShapeLM(nn.Module):
     """Event-level causal pointer transformer for ranked tree shapes."""
 
-    def __init__(self, config: PointerConfig | None = None, **kwargs) -> None:
+    def __init__(self, config: ShapeLMConfig | None = None, **kwargs) -> None:
         super().__init__()
         if config is None:
-            config = PointerConfig(**kwargs)
+            config = ShapeLMConfig(**kwargs)
         elif kwargs:
             raise ValueError(
-                "Pass either a PointerConfig or keyword arguments, not both"
+                "Pass either a ShapeLMConfig or keyword arguments, not both"
             )
         self.config = config
         self.isochronous = config.isochronous
@@ -801,3 +801,8 @@ class FarmratsPointer(nn.Module):
             for p_row, e_row in zip(parents_cpu, events_cpu, strict=True)
         ]
         return sequences, total_log_probs
+
+
+# Backwards-compatible aliases for legacy FARMRATS-Pointer names.
+PointerConfig = ShapeLMConfig
+FarmratsPointer = ShapeLM

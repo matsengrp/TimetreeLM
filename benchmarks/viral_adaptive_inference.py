@@ -42,7 +42,7 @@ from timetreelm.timetree import Timetree, collate_timetrees, prepare_timetree_ex
 from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
     EnsembleTimingDecoder,
-    ShapeFirstTimetreeModel,
+    TimetreeLM,
 )
 from timetreelm.tokenizer import collate_events, prepare_event_example
 
@@ -385,7 +385,7 @@ def _expand_timetree_batch(b1, n: int):
 
 
 class NeuralViralGroupEvaluator:
-    """Strict fp32 evaluator for a viral ShapeFirstTimetreeModel on a group of K trees.
+    """Strict fp32 evaluator for a viral TimetreeLM on a group of K trees.
 
     Pre-stages single-tree EventBatch / TimetreeBatch tensors on GPU (zero-copy .expand)
     and caches the timescale-independent bidirectional shape encoding (cond, h_shape) per
@@ -394,7 +394,7 @@ class NeuralViralGroupEvaluator:
 
     def __init__(
         self,
-        joint_model: ShapeFirstTimetreeModel,
+        joint_model: TimetreeLM,
         timetrees: list[Timetree],
         sampling_probas: np.ndarray | list[float],
         *,

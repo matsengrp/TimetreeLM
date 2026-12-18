@@ -22,7 +22,7 @@ import torch
 from scipy.stats import qmc
 from torch.utils.data import DataLoader, Dataset, Sampler
 
-from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.conditional import ConditionalShapeLM, ConditionalShapeLMConfig
 from timetreelm.events import EventSequence
 from timetreelm.tokenizer import (
     DepthNorm,
@@ -112,7 +112,7 @@ def collate_conditional_events(
 
 @torch.no_grad()
 def evaluate_conditional_nll(
-    model: ConditionalFarmratsPointer,
+    model: ConditionalShapeLM,
     dataset: ConditionalEventDataset,
     *,
     batch_size: int = 256,
@@ -151,8 +151,8 @@ def evaluate_conditional_nll(
     return total_nll / total_count
 
 
-def train_conditional_pointer(
-    model: ConditionalFarmratsPointer,
+def train_conditional_shape_lm(
+    model: ConditionalShapeLM,
     train_seqs: list[EventSequence],
     train_thetas: np.ndarray,
     *,
@@ -162,7 +162,7 @@ def train_conditional_pointer(
     val_model_ids: np.ndarray | None = None,
     config: TrainConfig | None = None,
 ) -> TrainResult:
-    """Train ConditionalFarmratsPointer by amortized conditional maximum likelihood."""
+    """Train ConditionalShapeLM by amortized conditional maximum likelihood."""
     cfg = TrainConfig() if config is None else config
     if cfg.seed is not None:
         torch.manual_seed(cfg.seed)
@@ -295,7 +295,7 @@ def train_conditional_pointer(
 
 @torch.no_grad()
 def multi_tree_log_likelihood_grid(
-    model: ConditionalFarmratsPointer,
+    model: ConditionalShapeLM,
     observed_seqs: list[EventSequence],
     theta_grid: np.ndarray,
     *,
@@ -305,7 +305,7 @@ def multi_tree_log_likelihood_grid(
     """Evaluate sum_{k=1}^K log P_phi(s_k | n_k, M, theta) for every theta in theta_grid.
 
     Args:
-        model: Trained ConditionalFarmratsPointer (frozen in eval mode).
+        model: Trained ConditionalShapeLM (frozen in eval mode).
         observed_seqs: K independent observed ranked tree shapes.
         theta_grid: Array of shape (G, theta_dim) of candidate parameter vectors.
 
@@ -367,7 +367,7 @@ def posterior_from_log_likelihood_grid(
 
 
 def estimate_mle(
-    model: ConditionalFarmratsPointer,
+    model: ConditionalShapeLM,
     observed_seqs: list[EventSequence],
     bounds: list[tuple[float, float]],
     *,
@@ -454,7 +454,7 @@ class BartlettDiagnostics:
 
 
 def bartlett_score_check(
-    model: ConditionalFarmratsPointer,
+    model: ConditionalShapeLM,
     sim_seqs: list[EventSequence],
     theta_true: np.ndarray,
     *,
@@ -510,10 +510,10 @@ def bartlett_score_check(
 
 def save_conditional_checkpoint(
     path: str | Path,
-    model: ConditionalFarmratsPointer,
+    model: ConditionalShapeLM,
     extra: dict[str, object] | None = None,
 ) -> None:
-    """Save a ConditionalFarmratsPointer checkpoint with config and normalization buffers."""
+    """Save a ConditionalShapeLM checkpoint with config and normalization buffers."""
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     payload: dict[str, object] = {
@@ -529,12 +529,12 @@ def load_conditional_checkpoint(
     path: str | Path,
     *,
     device: str | torch.device | None = None,
-) -> tuple[ConditionalFarmratsPointer, dict[str, object]]:
-    """Load a ConditionalFarmratsPointer checkpoint saved by save_conditional_checkpoint."""
+) -> tuple[ConditionalShapeLM, dict[str, object]]:
+    """Load a ConditionalShapeLM checkpoint saved by save_conditional_checkpoint."""
     dev = resolve_device(device)
     payload = torch.load(Path(path), map_location=dev, weights_only=False)
-    cfg = ConditionalPointerConfig(**payload["config"])
-    model = ConditionalFarmratsPointer(cfg).to(dev)
+    cfg = ConditionalShapeLMConfig(**payload["config"])
+    model = ConditionalShapeLM(cfg).to(dev)
     model.load_state_dict(payload["state_dict"])
     model.eval()
     return model, payload.get("extra", {})
@@ -566,7 +566,7 @@ def _weighted_quantile(values: np.ndarray, weights: np.ndarray, q: float) -> flo
 
 @torch.no_grad()
 def evaluate_qmc_log_likelihood_matrix(
-    model: ConditionalFarmratsPointer,
+    model: ConditionalShapeLM,
     sequences: list[EventSequence],
     free_indices: tuple[int, ...],
     free_bounds: tuple[tuple[float, float], ...],
@@ -581,7 +581,7 @@ def evaluate_qmc_log_likelihood_matrix(
     """Evaluate (K, S) log-likelihood matrix of K trees at S Sobol points over free params.
 
     Args:
-        model: Trained ConditionalFarmratsPointer of dimension theta_dim.
+        model: Trained ConditionalShapeLM of dimension theta_dim.
         sequences: K EventSequence trees.
         free_indices: Indices into the theta vector that are integrated over.
         free_bounds: (low, high) uniform prior bounds for each free index.
@@ -708,7 +708,7 @@ def summarize_qmc_posterior(
 
 
 def qmc_log_evidence_and_posterior(
-    model: ConditionalFarmratsPointer,
+    model: ConditionalShapeLM,
     sequences: list[EventSequence],
     free_indices: tuple[int, ...],
     free_bounds: tuple[tuple[float, float], ...],
@@ -756,9 +756,9 @@ class PerEventKLResult:
 
 @torch.no_grad()
 def per_event_kl_divergence(
-    model_p: ConditionalFarmratsPointer,
+    model_p: ConditionalShapeLM,
     thetas_p: np.ndarray,
-    model_q: ConditionalFarmratsPointer,
+    model_q: ConditionalShapeLM,
     thetas_q: np.ndarray,
     sequences: list[EventSequence],
     *,
@@ -834,3 +834,7 @@ def per_event_kl_divergence(
         mean_tree_kl_total=float((tree_off + tree_diag).mean()),
         counts_by_bin=counts,
     )
+
+
+# Backwards-compatible alias for legacy function name.
+train_conditional_pointer = train_conditional_shape_lm

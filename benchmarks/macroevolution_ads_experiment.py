@@ -50,9 +50,9 @@ from benchmarks.macroevolution_trophy_a import (
 )
 from benchmarks.phylodeep_track_a import regression_metrics
 from timetreelm.conditional import (
-    ConditionalFarmratsPointer,
-    ConditionalPointerConfig,
-    EnsembleConditionalPointer,
+    ConditionalShapeLM,
+    ConditionalShapeLMConfig,
+    EnsembleConditionalShapeLM,
 )
 from timetreelm.macroevolution import (
     colless_index,
@@ -67,13 +67,13 @@ from timetreelm.phylodynamics import power_clock_warp
 from timetreelm.sbi import (
     load_conditional_checkpoint,
     save_conditional_checkpoint,
-    train_conditional_pointer,
+    train_conditional_shape_lm,
 )
 from timetreelm.timetree import Timetree
 from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
     EnsembleTimingDecoder,
-    ShapeFirstTimetreeModel,
+    TimetreeLM,
     TimingDecoderConfig,
     load_timing_checkpoint,
     nested_fisher_decomposition,
@@ -197,14 +197,14 @@ def main() -> None:
 
     # 2. Train or load 5-member ADS shape & timing ensembles
     s_paths = _macro_ckpt_paths(ckpt_dir, "ADS_iso_shape", args.n_ensemble)
-    s_members: list[ConditionalFarmratsPointer] = []
+    s_members: list[ConditionalShapeLM] = []
     s_metas: list[dict[str, Any]] = []
     for ens_idx, s_ckpt in enumerate(s_paths):
         if s_ckpt.exists():
             print(f"[Shape] Loading {s_ckpt}")
             sm, s_extra = load_conditional_checkpoint(s_ckpt, device=device)
         else:
-            cfg = ConditionalPointerConfig(
+            cfg = ConditionalShapeLMConfig(
                 theta_dim=2,
                 isochronous=True,
                 d_model=args.d_model,
@@ -214,12 +214,12 @@ def main() -> None:
                 d_rel=32,
                 dropout=0.05,
             )
-            sm = ConditionalFarmratsPointer(cfg)
+            sm = ConditionalShapeLM(cfg)
             print(
                 f"[Train Shape] ADS [ens {ens_idx + 1}/{args.n_ensemble}] "
                 f"(params={sm.num_parameters():,}, epochs={args.shape_epochs})..."
             )
-            res = train_conditional_pointer(
+            res = train_conditional_shape_lm(
                 sm,
                 [t.seq for t in ads_ds["train_tts"]],
                 ads_ds["train_thetas"][:, :2],
@@ -249,7 +249,7 @@ def main() -> None:
             print(f"  -> ADS shape [ens {ens_idx + 1}] best_val_nll={res.best_val_nll:.3f} ({res.elapsed_seconds:.1f}s)")
         s_members.append(sm.eval())
         s_metas.append(s_extra)
-    ads_shape = EnsembleConditionalPointer(s_members).eval()
+    ads_shape = EnsembleConditionalShapeLM(s_members).eval()
 
     t_paths = _macro_ckpt_paths(ckpt_dir, "ADS_iso_timing", args.n_ensemble)
     t_members: list[ConditionalTimingDecoder] = []
@@ -317,7 +317,7 @@ def main() -> None:
             shape_models[m] = None
         else:
             sp = _macro_ckpt_paths(base_ckpt_dir, f"{m}_iso_shape", args.n_ensemble)
-            shape_models[m] = EnsembleConditionalPointer(
+            shape_models[m] = EnsembleConditionalShapeLM(
                 [load_conditional_checkpoint(p, device=device)[0] for p in sp]
             )
         tp = _macro_ckpt_paths(base_ckpt_dir, f"{m}_iso_timing", args.n_ensemble)
@@ -431,7 +431,7 @@ def main() -> None:
         # E2: ADS Nested Shape-vs.-Timing Fisher + Clock-Warp Stress Test
         # ------------------------------------------------------------------
         print("\n=== E2: ADS Nested Fisher & Clock-Warp Stress Test ===")
-        joint_ads = ShapeFirstTimetreeModel(ads_shape, ads_timing, shape_param_indices=(0, 1))
+        joint_ads = TimetreeLM(ads_shape, ads_timing, shape_param_indices=(0, 1))
         rng_f = np.random.default_rng(404)
         ads_fisher_tts = [simulate_ads(1.0, 0.45, 0.25, int(rng_f.integers(150, 351)), rng=rng_f) for _ in range(40)]
         f_ads = nested_fisher_decomposition(

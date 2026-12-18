@@ -1,4 +1,4 @@
-"""Training, evaluation, and checkpointing utilities for FarmratsPointer."""
+"""Training, evaluation, and checkpointing utilities for ShapeLM."""
 
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ import torch
 from torch.utils.data import DataLoader
 
 from timetreelm.events import EventSequence
-from timetreelm.model import FarmratsPointer, PointerConfig
+from timetreelm.model import ShapeLM, ShapeLMConfig
 from timetreelm.tokenizer import EventDataset, collate_events
 
 
 @dataclass
 class TrainConfig:
-    """Hyperparameters for training FarmratsPointer by maximum likelihood."""
+    """Hyperparameters for training ShapeLM by maximum likelihood."""
 
     epochs: int = 50
     batch_size: int = 128
@@ -52,7 +52,7 @@ def resolve_device(device: str | torch.device | None = None) -> torch.device:
 
 @torch.no_grad()
 def evaluate_nll(
-    model: FarmratsPointer,
+    model: ShapeLM,
     data: list[EventSequence] | EventDataset,
     *,
     batch_size: int = 256,
@@ -89,7 +89,7 @@ def evaluate_nll(
 
 @torch.no_grad()
 def evaluate_nll_by_tips(
-    model: FarmratsPointer,
+    model: ShapeLM,
     sequences: list[EventSequence],
     *,
     batch_size: int = 256,
@@ -105,13 +105,13 @@ def evaluate_nll_by_tips(
     }
 
 
-def train_pointer_model(
-    model: FarmratsPointer,
+def train_shape_lm(
+    model: ShapeLM,
     train_data: list[EventSequence] | EventDataset,
     val_data: list[EventSequence] | EventDataset | None = None,
     config: TrainConfig | None = None,
 ) -> TrainResult:
-    """Train a FarmratsPointer model by minimizing negative log-likelihood."""
+    """Train a ShapeLM model by minimizing negative log-likelihood."""
     cfg = TrainConfig() if config is None else config
     if cfg.seed is not None:
         torch.manual_seed(cfg.seed)
@@ -205,10 +205,10 @@ def train_pointer_model(
 
 def save_checkpoint(
     path: str | Path,
-    model: FarmratsPointer,
+    model: ShapeLM,
     metadata: dict | None = None,
 ) -> Path:
-    """Save a self-describing FarmratsPointer checkpoint."""
+    """Save a self-describing ShapeLM checkpoint."""
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -223,12 +223,16 @@ def save_checkpoint(
 def load_checkpoint(
     path: str | Path,
     device: str | torch.device = "cpu",
-) -> tuple[FarmratsPointer, dict]:
-    """Load a FarmratsPointer checkpoint saved by save_checkpoint."""
+) -> tuple[ShapeLM, dict]:
+    """Load a ShapeLM checkpoint saved by save_checkpoint."""
     payload = torch.load(path, map_location=device, weights_only=True)
-    config = PointerConfig(**payload["config"])
-    model = FarmratsPointer(config)
+    config = ShapeLMConfig(**payload["config"])
+    model = ShapeLM(config)
     model.load_state_dict(payload["state_dict"])
     model.to(device)
     model.eval()
     return model, payload.get("metadata", {})
+
+
+# Backwards-compatible alias for legacy function name.
+train_pointer_model = train_shape_lm

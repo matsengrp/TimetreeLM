@@ -5,7 +5,7 @@ Implements the exact Shape-First factorization (Eq. 9 of sbi_direction.tex):
         = P_{phi_F}(s | n, M, theta) * prod_{i=1}^{T} p_{phi_t}(Delta t_i | Delta t_{<i}, s, n, M, theta)
 
 where:
-- P_{phi_F} is a ConditionalFarmratsPointer over ranked tree shape s.
+- P_{phi_F} is a ConditionalShapeLM over ranked tree shape s.
 - p_{phi_t} is a ConditionalTimingDecoder combining:
     1. A bidirectional AdaLN-conditioned Transformer encoder over all T shape intervals of s
        (so downstream branching structure informs earlier waiting times).
@@ -38,10 +38,10 @@ from scipy.stats import qmc
 from torch.utils.data import DataLoader, Dataset
 
 from timetreelm.conditional import (
-    ConditionalFarmratsPointer,
+    ConditionalShapeLM,
     ConditionalTransformerBlock,
     ConditioningEncoder,
-    EnsembleConditionalPointer,
+    EnsembleConditionalShapeLM,
 )
 from timetreelm.events import EventSequence
 from timetreelm.sbi import LengthBucketBatchSampler
@@ -659,12 +659,101 @@ class EnsembleTimingDecoder(nn.Module):
         return self.forward(batch, th_t, model_id=model_id)
 
 
-class ShapeFirstTimetreeModel(nn.Module):
-    """Joint Shape-First timetree model P_{phi_F}(s | theta) * p_{phi_t}(Delta t | s, theta)."""
+    @torch.no_grad()
+    def sample_waiting_times(
+        self,
+        seq: EventSequence,
+        theta: torch.Tensor,
+        *,
+        model_id: int = 0,
+        generator: torch.Generator | None = None,
+    ) -> Timetree:
+        """Autoregressively sample waiting times from the exact per-step mixture."""
+        if len(self.members) == 1:
+            return self.members[0].sample_waiting_times(
+                seq, theta, model_id=model_id, generator=generator
+            )
+
+        device = self.current_device()
+        dtype = self.current_dtype()
+        inc_stem = self.config.include_root_stem
+        dummy = Timetree(
+            seq=seq,
+            waiting_times=np.ones(seq.m, dtype=np.float64),
+            root_stem=1.0 if inc_stem else None,
+        )
+        batch = collate_timetrees(
+            [dummy],
+            include_root_stem=inc_stem,
+            depth_norm=self.config.depth_norm,
+            dtype=dtype,
+        ).to(device)
+
+        th = theta.to(device=device, dtype=dtype)
+        if th.ndim == 1:
+            th = th.unsqueeze(0)
+        mid = (
+            torch.tensor([model_id], device=device, dtype=torch.long)
+            if self.config.num_models > 1
+            else None
+        )
+        _, tau = self.members[0]._extract_cond_theta_and_tau(th)
+        tau_val = float(tau[0].item()) if tau is not None else 1.0
+        encoded = self.encode_condition_and_shape(batch, th, model_id=mid)
+
+        t_len = batch.max_len
+        n_open_np = batch.n_open_before[0].cpu().numpy()
+        prev_feat = torch.zeros((1, t_len, PREV_TIME_DIM), device=device, dtype=dtype)
+        prev_feat[0, 0, 0] = 1.0
+
+        sampled_wt = np.empty(t_len, dtype=np.float64)
+        elapsed_scaled = 0.0
+        n_members = len(self.members)
+
+        for step in range(t_len):
+            m_idx = int(
+                torch.randint(
+                    0, n_members, (1,), device=device, generator=generator
+                ).item()
+            )
+            member = self.members[m_idx]
+            cond, h_shape = encoded[m_idx]
+            z = h_shape[:, : step + 1, :] + member.time_proj(prev_feat[:, : step + 1, :])
+            for block in member.decoder_blocks:
+                z = block(z, cond)
+            z_last = member.decoder_norm(z)[:, -1, :]
+            raw = member.gmm_head(z_last).to(torch.float64)
+            pi_logits, mu, raw_sigma = raw.chunk(3, dim=-1)
+            probs = F.softmax(pi_logits, dim=-1)
+            comp = int(
+                torch.multinomial(probs, num_samples=1, generator=generator).item()
+            )
+            m_c = float(mu[0, comp].item())
+            s_c = float((F.softplus(raw_sigma[0, comp]) + member.config.min_sigma).item())
+            eps = float(torch.randn((), device=device, generator=generator).item())
+            u_i = m_c + s_c * eps
+            dt_scaled = math.exp(u_i) / float(n_open_np[step])
+            sampled_wt[step] = max(dt_scaled * tau_val, 1e-12)
+            elapsed_scaled += dt_scaled
+            if step + 1 < t_len:
+                prev_feat[0, step + 1, 1] = max(-20.0, min(20.0, u_i))
+                prev_feat[0, step + 1, 2] = math.log1p(max(0.0, elapsed_scaled))
+
+        if inc_stem:
+            return Timetree(
+                seq=seq,
+                waiting_times=sampled_wt[1:],
+                root_stem=float(sampled_wt[0]),
+            )
+        return Timetree(seq=seq, waiting_times=sampled_wt, root_stem=None)
+
+
+class TimetreeLM(nn.Module):
+    """Joint shape-time TimetreeLM model: p_phi(s | eta) * p_psi(Delta t | s, eta, tau)."""
 
     def __init__(
         self,
-        shape_model: ConditionalFarmratsPointer | EnsembleConditionalPointer,
+        shape_model: ConditionalShapeLM | EnsembleConditionalShapeLM,
         timing_model: ConditionalTimingDecoder | EnsembleTimingDecoder,
         *,
         shape_param_indices: tuple[int, ...] | None = None,
@@ -720,6 +809,74 @@ class ShapeFirstTimetreeModel(nn.Module):
         return self.shape_log_prob(
             timetrees, theta, model_id=model_id
         ) + self.timing_log_prob(timetrees, theta, model_id=model_id)
+
+    @torch.no_grad()
+    def sample(
+        self,
+        n_tips: int,
+        theta: torch.Tensor,
+        n_samples: int = 1,
+        *,
+        model_id: int = 0,
+        generator: torch.Generator | None = None,
+    ) -> tuple[list[Timetree], torch.Tensor]:
+        """Autoregressively sample full timetrees T = (s, Delta t) | (n, M, theta).
+
+        Draws ranked tree shapes s from ``self.shape_model`` and then draws
+        shape-conditioned waiting times Delta t | s from ``self.timing_model``.
+        Returns ``(timetrees, log_probs)`` where ``log_probs`` matches ``self.log_prob``.
+        """
+        if not isinstance(self.shape_model, ConditionalShapeLM):
+            if len(self.shape_model.members) == 1:
+                shape_sampler = self.shape_model.members[0]
+            else:
+                raise NotImplementedError(
+                    "Joint sampling is currently supported for single ConditionalShapeLM "
+                    "shape components (or 1-member ensembles)."
+                )
+        else:
+            shape_sampler = self.shape_model
+
+        device = self.timing_model.current_device()
+        dtype = self.timing_model.current_dtype()
+        th = theta.to(device=device, dtype=dtype)
+        if th.ndim == 1:
+            th_batch = th.unsqueeze(0).expand(n_samples, -1)
+        elif th.shape[0] == n_samples:
+            th_batch = th
+        else:
+            raise ValueError(
+                f"Expected 1D theta or batch of {n_samples}, got {tuple(th.shape)}"
+            )
+
+        th_shape = self._slice_shape_theta(th_batch)
+        seqs, _ = shape_sampler.sample(
+            n_tips=n_tips,
+            theta=th_shape,
+            n_samples=n_samples,
+            model_id=model_id,
+            generator=generator,
+        )
+        timetrees = [
+            self.timing_model.sample_waiting_times(
+                seq, th_batch[i], model_id=model_id, generator=generator
+            )
+            for i, seq in enumerate(seqs)
+        ]
+        mid_t = (
+            torch.full((n_samples,), model_id, device=device, dtype=torch.long)
+            if (
+                self.shape_model.config.num_models > 1
+                or self.timing_model.config.num_models > 1
+            )
+            else None
+        )
+        log_probs = self.log_prob(timetrees, th_batch, model_id=mid_t)
+        return timetrees, log_probs
+
+
+# Backwards-compatible alias for the original joint model name.
+ShapeFirstTimetreeModel = TimetreeLM
 
 
 # ======================================================================
@@ -988,7 +1145,7 @@ def load_timing_checkpoint(
 
 @torch.no_grad()
 def evaluate_timetree_qmc_matrices(
-    joint_model: ShapeFirstTimetreeModel,
+    joint_model: TimetreeLM,
     timetrees: list[Timetree],
     free_indices: tuple[int, ...],
     free_bounds: tuple[tuple[float, float], ...],
@@ -1095,7 +1252,7 @@ class NestedFisherDecomposition:
 
 
 def nested_fisher_decomposition(
-    joint_model: ShapeFirstTimetreeModel,
+    joint_model: TimetreeLM,
     timetrees: list[Timetree],
     theta_true: np.ndarray,
     *,

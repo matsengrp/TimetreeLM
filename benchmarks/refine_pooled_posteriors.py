@@ -59,7 +59,7 @@ from benchmarks.macroevolution_trophy_a import (
     r_phylo_to_tree,
     summarize_weighted,
 )
-from timetreelm.conditional import EnsembleConditionalPointer
+from timetreelm.conditional import EnsembleConditionalShapeLM
 from timetreelm.macroevolution import (
     newick_to_isochronous_timetree,
     tree_to_isochronous_timetree,
@@ -82,7 +82,7 @@ def load_models(
             shape_models[m] = None
         else:
             sp = _macro_ckpt_paths(ckpt_dir, f"{m}_iso_shape", n_ensemble)
-            shape_models[m] = EnsembleConditionalPointer(
+            shape_models[m] = EnsembleConditionalShapeLM(
                 [load_conditional_checkpoint(p, device=device)[0] for p in sp]
             ).eval()
         tp = _macro_ckpt_paths(ckpt_dir, f"{m}_iso_timing", n_ensemble)

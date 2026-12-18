@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verification Check 4: O(n^2) scaling benchmark for FARMRATS-Pointer.
+"""Verification Check 4: O(n^2) scaling benchmark for TimetreeLM ShapeLM.
 
 Measures forward+backward peak GPU memory, training step latency, and KV-cached
 sampling runtime across n in {10, 50, 200, 500} (both heterochronous and isochronous),
@@ -19,7 +19,7 @@ import numpy as np
 import torch
 
 from timetreelm.events import sample_neutral
-from timetreelm.model import FarmratsPointer, PointerConfig
+from timetreelm.model import ShapeLM, ShapeLMConfig
 from timetreelm.tokenizer import collate_events
 
 
@@ -41,8 +41,8 @@ def benchmark_pointer(
     sample_batch: int = 4,
 ) -> dict:
     """Measure memory, forward/train step time, and KV-cached sampling time."""
-    model = FarmratsPointer(
-        PointerConfig(
+    model = ShapeLM(
+        ShapeLMConfig(
             isochronous=isochronous,
             d_model=d_model,
             num_heads=num_heads,
@@ -218,7 +218,7 @@ def benchmark_cell_reference(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="FARMRATS-Pointer O(n^2) scaling benchmark"
+        description="TimetreeLM ShapeLM O(n^2) scaling benchmark"
     )
     parser.add_argument(
         "--device", default="cuda" if torch.cuda.is_available() else "cpu"
@@ -243,7 +243,7 @@ def main() -> None:
     gpu_name = torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu"
     print(f"Device: {device} ({gpu_name})")
     print(
-        f"\n=== FARMRATS2 (heterochronous, d_model={args.d_model}, {args.num_layers} layers, 4 heads, batch={args.batch_size}) ==="
+        f"\n=== TimetreeLM ShapeLM (heterochronous, d_model={args.d_model}, {args.num_layers} layers, 4 heads, batch={args.batch_size}) ==="
     )
     header = f"{'n':>5} {'L=2n-3':>7} {'Fwd(ms)':>9} {'Train(ms)':>10} {'Trees/s':>9} {'PeakMB':>9} {'Sample(ms/tree)':>16}"
     print(header)

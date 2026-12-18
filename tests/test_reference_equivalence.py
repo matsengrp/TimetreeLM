@@ -19,6 +19,8 @@ import numpy as np
 import pytest
 import torch
 
+pytest.importorskip("farmrats")
+
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", SyntaxWarning)
     from farmrats import f_matrix as ref_fm

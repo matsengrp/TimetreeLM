@@ -1,4 +1,4 @@
-"""Unit tests and Section 4.3 verification checks for FARMRATS-Pointer."""
+"""Unit tests and Section 4.3 verification checks for ShapeLM."""
 
 from __future__ import annotations
 
@@ -25,18 +25,18 @@ from timetreelm.events import (
     sample_neutral,
 )
 from timetreelm.hazards import event_conditionals_to_cell_grid, neutral_cell_hazards
-from timetreelm.model import FarmratsPointer, PointerConfig
+from timetreelm.model import ShapeLM, ShapeLMConfig
 from timetreelm.tokenizer import collate_events, tokenize_event_sequence
 from timetreelm.training import (
     TrainConfig,
     evaluate_nll,
     load_checkpoint,
     save_checkpoint,
-    train_pointer_model,
+    train_shape_lm,
 )
 
 
-def _randomize_all_weights(model: FarmratsPointer, seed: int = 42) -> None:
+def _randomize_all_weights(model: ShapeLM, seed: int = 42) -> None:
     """Perturb zero-initialized residual layers so the model is genuinely non-neutral."""
     gen = torch.Generator().manual_seed(seed)
     with torch.no_grad():
@@ -75,10 +75,10 @@ def test_worked_4_leaf_tokenizer_matches_table_2() -> None:
 def test_verification_check_1_zero_init_neutrality(
     isochronous: bool, n_tips: int
 ) -> None:
-    """Section 4.3 Check 1: Zero-initialized FARMRATS-Pointer matches exact neutral law up to n=500."""
+    """Section 4.3 Check 1: Zero-initialized ShapeLM matches exact neutral law up to n=500."""
     torch.manual_seed(0)
-    model = FarmratsPointer(
-        PointerConfig(
+    model = ShapeLM(
+        ShapeLMConfig(
             isochronous=isochronous,
             d_model=32,
             num_heads=4,
@@ -139,8 +139,8 @@ def test_verification_check_1_zero_init_neutrality(
 def test_zero_init_uniform_diagonal_and_first_step_gradient() -> None:
     """Verify uniform diagonal init (r = 0.5) and non-zero step-1 gradient into W_Q."""
     torch.manual_seed(1)
-    model = FarmratsPointer(
-        PointerConfig(
+    model = ShapeLM(
+        ShapeLMConfig(
             isochronous=False,
             d_model=16,
             num_heads=2,
@@ -176,8 +176,8 @@ def test_verification_check_2_deterministic_hazard_identity(
 ) -> None:
     """Section 4.3 Check 2: Random-weight hazard reconstruction satisfies Eq. (14) to machine precision."""
     torch.manual_seed(77)
-    model = FarmratsPointer(
-        PointerConfig(isochronous=isochronous, d_model=32, num_heads=4, num_layers=2)
+    model = ShapeLM(
+        ShapeLMConfig(isochronous=isochronous, d_model=32, num_heads=4, num_layers=2)
     ).double()
     _randomize_all_weights(model, seed=88)
     model.eval()
@@ -217,8 +217,8 @@ def test_random_weight_model_is_normalized_distribution(
 ) -> None:
     """Verify sum_{s in S_n} P_phi(s) == 1 for arbitrary random weights."""
     torch.manual_seed(9)
-    model = FarmratsPointer(
-        PointerConfig(isochronous=isochronous, d_model=16, num_heads=2, num_layers=2)
+    model = ShapeLM(
+        ShapeLMConfig(isochronous=isochronous, d_model=16, num_heads=2, num_layers=2)
     ).double()
     _randomize_all_weights(model, seed=19)
     model.eval()
@@ -232,8 +232,8 @@ def test_random_weight_model_is_normalized_distribution(
 def test_strict_causality_and_lexicographic_diagonal_conditioning() -> None:
     """Verify q_i depends only on s_{<i} and r_i depends on (s_{<i}, a_i) only."""
     torch.manual_seed(11)
-    model = FarmratsPointer(
-        PointerConfig(isochronous=False, d_model=16, num_heads=2, num_layers=2)
+    model = ShapeLM(
+        ShapeLMConfig(isochronous=False, d_model=16, num_heads=2, num_layers=2)
     ).double()
     _randomize_all_weights(model, seed=22)
     model.eval()
@@ -258,8 +258,8 @@ def test_strict_causality_and_lexicographic_diagonal_conditioning() -> None:
 def test_variable_tip_padding_invariance() -> None:
     """Mixed-size padded batch gives identical log-probs to single-tree evaluation."""
     torch.manual_seed(3)
-    model = FarmratsPointer(
-        PointerConfig(isochronous=False, d_model=24, num_heads=4, num_layers=2)
+    model = ShapeLM(
+        ShapeLMConfig(isochronous=False, d_model=24, num_heads=4, num_layers=2)
     )
     _randomize_all_weights(model, seed=33)
     model.eval()
@@ -279,8 +279,8 @@ def test_kv_cached_sampling_matches_parallel_forward(
 ) -> None:
     """KV-cached O(n^2) sample() returns valid sequences and exact parallel log_prob."""
     torch.manual_seed(5)
-    model = FarmratsPointer(
-        PointerConfig(isochronous=isochronous, d_model=32, num_heads=4, num_layers=2)
+    model = ShapeLM(
+        ShapeLMConfig(isochronous=isochronous, d_model=32, num_heads=4, num_layers=2)
     ).double()
     _randomize_all_weights(model, seed=55)
     model.eval()
@@ -298,8 +298,8 @@ def test_kv_cached_sampling_matches_parallel_forward(
 def test_diagnostics_zero_at_neutral_init_and_matches_log_prob() -> None:
     """Neutral log-ratio heatmap is identically zero at neutral zero-initialization."""
     torch.manual_seed(17)
-    model = FarmratsPointer(
-        PointerConfig(isochronous=False, d_model=16, num_heads=2, num_layers=1)
+    model = ShapeLM(
+        ShapeLMConfig(isochronous=False, d_model=16, num_heads=2, num_layers=1)
     )
     rng = np.random.default_rng(17)
     seqs = [sample_neutral(n, isochronous=False, rng=rng) for n in [4, 5, 6, 6]]
@@ -327,8 +327,8 @@ def test_diagnostic_heatmap_plotting_smoke(tmp_path: Path) -> None:
     import matplotlib.pyplot as plt
 
     torch.manual_seed(23)
-    model = FarmratsPointer(
-        PointerConfig(isochronous=False, d_model=16, num_heads=2, num_layers=1)
+    model = ShapeLM(
+        ShapeLMConfig(isochronous=False, d_model=16, num_heads=2, num_layers=1)
     )
     _randomize_all_weights(model, seed=24)
     rng = np.random.default_rng(25)
@@ -368,11 +368,11 @@ def test_training_smoke_and_checkpoint_round_trip(tmp_path: Path) -> None:
     # Construct a dataset skewed heavily toward caterpillar shapes (a_i = i - 1).
     caterpillar = EventSequence.from_isochronous_parents([0, 1, 2, 3, 4], n_tips=7)
     train_seqs = [caterpillar] * 64
-    model = FarmratsPointer(
-        PointerConfig(isochronous=True, d_model=16, num_heads=2, num_layers=1)
+    model = ShapeLM(
+        ShapeLMConfig(isochronous=True, d_model=16, num_heads=2, num_layers=1)
     )
     init_nll = evaluate_nll(model, train_seqs, device="cpu")
-    result = train_pointer_model(
+    result = train_shape_lm(
         model,
         train_seqs,
         config=TrainConfig(epochs=25, batch_size=32, lr=1e-2, seed=0, device="cpu"),
@@ -389,3 +389,45 @@ def test_training_smoke_and_checkpoint_round_trip(tmp_path: Path) -> None:
         assert torch.allclose(
             model.log_prob(caterpillar), loaded.log_prob(caterpillar), atol=1e-6
         )
+
+
+def test_legacy_public_aliases_identity_and_exports() -> None:
+    """Verify backwards-compatible aliases resolve to canonical ShapeLM symbols."""
+    import timetreelm
+    from timetreelm.conditional import (
+        ConditionalFarmratsPointer,
+        ConditionalPointerConfig,
+        ConditionalShapeLM,
+        ConditionalShapeLMConfig,
+        EnsembleConditionalPointer,
+        EnsembleConditionalShapeLM,
+    )
+    from timetreelm.model import (
+        FarmratsPointer,
+        PointerConfig,
+        ShapeLM,
+        ShapeLMConfig,
+    )
+    from timetreelm.sbi import train_conditional_pointer, train_conditional_shape_lm
+    from timetreelm.training import train_pointer_model, train_shape_lm
+
+    assert FarmratsPointer is ShapeLM
+    assert PointerConfig is ShapeLMConfig
+    assert ConditionalFarmratsPointer is ConditionalShapeLM
+    assert ConditionalPointerConfig is ConditionalShapeLMConfig
+    assert EnsembleConditionalPointer is EnsembleConditionalShapeLM
+    assert train_pointer_model is train_shape_lm
+    assert train_conditional_pointer is train_conditional_shape_lm
+
+    assert timetreelm.FarmratsPointer is timetreelm.ShapeLM
+    assert timetreelm.PointerConfig is timetreelm.ShapeLMConfig
+    assert timetreelm.ConditionalFarmratsPointer is timetreelm.ConditionalShapeLM
+    assert timetreelm.ConditionalPointerConfig is timetreelm.ConditionalShapeLMConfig
+    assert (
+        timetreelm.EnsembleConditionalPointer
+        is timetreelm.EnsembleConditionalShapeLM
+    )
+    assert timetreelm.train_pointer_model is timetreelm.train_shape_lm
+    assert (
+        timetreelm.train_conditional_pointer is timetreelm.train_conditional_shape_lm
+    )

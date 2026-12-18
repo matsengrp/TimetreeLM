@@ -21,7 +21,7 @@ from benchmarks.viral_adaptive_inference import (
     evaluate_group_adaptive_tau,
     refine_viral_group_posterior,
 )
-from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.conditional import ConditionalShapeLM, ConditionalShapeLMConfig
 from timetreelm.phylodynamics import (
     PHYLODEEP_INFECTIOUS_PERIOD_BOUNDS,
     PHYLODEEP_R0_BOUNDS,
@@ -38,7 +38,7 @@ from timetreelm.timetree import (
 from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
     EnsembleTimingDecoder,
-    ShapeFirstTimetreeModel,
+    TimetreeLM,
     TimingDecoderConfig,
 )
 
@@ -261,11 +261,11 @@ def test_cached_shape_encoding_exact_parity():
     members = [ConditionalTimingDecoder(cfg_t).eval() for _ in range(3)]
     ens = EnsembleTimingDecoder(members).eval()
 
-    cfg_s = ConditionalPointerConfig(
+    cfg_s = ConditionalShapeLMConfig(
         theta_dim=2, isochronous=False, d_model=32, d_cond=32, num_heads=4, num_layers=2
     )
-    shape_m = ConditionalFarmratsPointer(cfg_s).eval()
-    joint = ShapeFirstTimetreeModel(shape_m, ens, shape_param_indices=(0, 2))
+    shape_m = ConditionalShapeLM(cfg_s).eval()
+    joint = TimetreeLM(shape_m, ens, shape_param_indices=(0, 2))
 
     # Single member and ensemble parity against standard forward()
     batch = collate_timetrees(tts, include_root_stem=True)
@@ -366,7 +366,13 @@ def test_exact_bd_integrator_matches_dense_reference():
       - old 16-node linear tau x 64-Sobol grid fails the same check.
     """
     bd_groups = _load_or_simulate_bd_groups()
-    if os.environ.get("FARMRATS2_FULL_BD_CHECK", "0") != "1":
+    if (
+        os.environ.get(
+            "TIMETREELM_FULL_BD_CHECK",
+            os.environ.get("FARMRATS2_FULL_BD_CHECK", "0"),
+        )
+        != "1"
+    ):
         bd_groups = bd_groups[:4]
     r0_grid = np.linspace(*PHYLODEEP_R0_BOUNDS, 400)
     u_grid = np.linspace(

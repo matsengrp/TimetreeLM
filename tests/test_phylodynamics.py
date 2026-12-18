@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.conditional import ConditionalShapeLM, ConditionalShapeLMConfig
 from timetreelm.events import enumerate_event_sequences
 from timetreelm.phylodynamics import (
     bd_labeled_timetree_log_density,
@@ -170,10 +170,10 @@ def test_bd_analytical_density_normalization_and_automorphism_offset() -> None:
 
 def test_qmc_evidence_kl_and_checkpoint_roundtrip(tmp_path: Path) -> None:
     torch.manual_seed(0)
-    cfg = ConditionalPointerConfig(
+    cfg = ConditionalShapeLMConfig(
         theta_dim=2, isochronous=False, d_model=16, d_cond=16, num_heads=2, num_layers=1
     )
-    model = ConditionalFarmratsPointer(cfg)
+    model = ConditionalShapeLM(cfg)
     model.set_theta_normalization(torch.tensor([2.5, 0.5]), torch.tensor([1.0, 0.2]))
 
     # Checkpoint round-trip.

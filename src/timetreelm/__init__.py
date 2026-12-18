@@ -1,9 +1,12 @@
-"""FARMRATS2: Event-level parent-pointer models for ranked tree shapes."""
+"""TimetreeLM: Event-level probabilistic language models for ranked tree shapes and timetrees."""
 
 from timetreelm.conditional import (
     ConditionalFarmratsPointer,
     ConditionalPointerConfig,
+    ConditionalShapeLM,
+    ConditionalShapeLMConfig,
     EnsembleConditionalPointer,
+    EnsembleConditionalShapeLM,
 )
 from timetreelm.diagnostics import (
     DiagnosticGrids,
@@ -49,7 +52,7 @@ from timetreelm.macroevolution import (
     yule_labeled_timetree_log_density,
     yule_unlabeled_timetree_log_density,
 )
-from timetreelm.model import FarmratsPointer, PointerConfig
+from timetreelm.model import FarmratsPointer, PointerConfig, ShapeLM, ShapeLMConfig
 from timetreelm.phylodynamics import (
     SimulatedTimetree,
     bd_labeled_timetree_log_density,
@@ -82,6 +85,7 @@ from timetreelm.sbi import (
     save_conditional_checkpoint,
     summarize_qmc_posterior,
     train_conditional_pointer,
+    train_conditional_shape_lm,
 )
 from timetreelm.simulators import (
     aldous_beta_log_prob,
@@ -106,6 +110,7 @@ from timetreelm.timetree_model import (
     EnsembleTimingDecoder,
     NestedFisherDecomposition,
     ShapeFirstTimetreeModel,
+    TimetreeLM,
     TimingDecoderConfig,
     evaluate_timetree_qmc_matrices,
     evaluate_timing_nll,
@@ -128,6 +133,7 @@ from timetreelm.training import (
     load_checkpoint,
     save_checkpoint,
     train_pointer_model,
+    train_shape_lm,
 )
 from timetreelm.tree import (
     TreeNode,
@@ -145,11 +151,14 @@ __all__ = [
     "ConditionalEventDataset",
     "ConditionalFarmratsPointer",
     "ConditionalPointerConfig",
+    "ConditionalShapeLM",
+    "ConditionalShapeLMConfig",
     "ConditionalTimetreeDataset",
     "ConditionalTimingDecoder",
-    "EnsembleConditionalPointer",
-    "EnsembleTimingDecoder",
     "DiagnosticGrids",
+    "EnsembleConditionalPointer",
+    "EnsembleConditionalShapeLM",
+    "EnsembleTimingDecoder",
     "EventBatch",
     "EventDataset",
     "EventSequence",
@@ -159,9 +168,12 @@ __all__ = [
     "PointerConfig",
     "QMCEvidenceResult",
     "ShapeFirstTimetreeModel",
+    "ShapeLM",
+    "ShapeLMConfig",
     "SimulatedTimetree",
     "Timetree",
     "TimetreeBatch",
+    "TimetreeLM",
     "TimingDecoderConfig",
     "TrainConfig",
     "TrainResult",
@@ -244,7 +256,9 @@ __all__ = [
     "timetree_to_tree",
     "tokenize_event_sequence",
     "train_conditional_pointer",
+    "train_conditional_shape_lm",
     "train_pointer_model",
+    "train_shape_lm",
     "train_timing_decoder",
     "tree_to_events",
     "tree_to_isochronous_timetree",

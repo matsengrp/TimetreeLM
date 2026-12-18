@@ -1,4 +1,4 @@
-"""Conditional FARMRATS-Pointer for Simulation-Based Inference (Neural Likelihood Estimation).
+"""Conditional ShapeLM for Simulation-Based Inference (Neural Likelihood Estimation).
 
 Implements the AdaLN-Zero / FiLM conditioned autoregressive neural likelihood
 P_phi(s | n, M, theta) described in sbi_direction.tex:
@@ -44,8 +44,8 @@ class ConditionalEventProbs:
 
 
 @dataclass
-class ConditionalPointerConfig:
-    """Configuration for ConditionalFarmratsPointer."""
+class ConditionalShapeLMConfig:
+    """Configuration for ConditionalShapeLM."""
 
     theta_dim: int
     isochronous: bool = False
@@ -427,10 +427,10 @@ class ConditionalDiagonalHead(nn.Module):
         return self.net(inp).squeeze(-1)
 
 
-class ConditionalFarmratsPointer(nn.Module):
+class ConditionalShapeLM(nn.Module):
     """Conditional neural likelihood P_phi(s | n, M, theta) for SBI on ranked tree shapes."""
 
-    def __init__(self, config: ConditionalPointerConfig) -> None:
+    def __init__(self, config: ConditionalShapeLMConfig) -> None:
         super().__init__()
         self.config = config
         self.isochronous = config.isochronous
@@ -847,8 +847,8 @@ class ConditionalFarmratsPointer(nn.Module):
         return sequences, total_lp
 
 
-class EnsembleConditionalPointer(nn.Module):
-    """Per-step mixture ensemble of ConditionalFarmratsPointer models.
+class EnsembleConditionalShapeLM(nn.Module):
+    """Per-step mixture ensemble of ConditionalShapeLM models.
 
     Defines a strictly normalized autoregressive distribution over ranked tree shapes:
         q_ens(a_i | s_{<i}, theta) = (1 / M) sum_r q_{phi_r}(a_i | s_{<i}, theta),
@@ -857,10 +857,10 @@ class EnsembleConditionalPointer(nn.Module):
     relative to the average individual member while preserving exact normalization.
     """
 
-    def __init__(self, members: list[ConditionalFarmratsPointer]) -> None:
+    def __init__(self, members: list[ConditionalShapeLM]) -> None:
         super().__init__()
         if len(members) == 0:
-            raise ValueError("EnsembleConditionalPointer requires at least one member")
+            raise ValueError("EnsembleConditionalShapeLM requires at least one member")
         ref = members[0].config
         for m in members[1:]:
             if m.config.isochronous != ref.isochronous:
@@ -1056,3 +1056,9 @@ class EnsembleConditionalPointer(nn.Module):
             diag_prob_minus=diag_prob_minus,
             diag_nontrivial=diag_nontrivial,
         )
+
+
+# Backwards-compatible aliases for legacy FARMRATS-Pointer names.
+ConditionalPointerConfig = ConditionalShapeLMConfig
+ConditionalFarmratsPointer = ConditionalShapeLM
+EnsembleConditionalPointer = EnsembleConditionalShapeLM

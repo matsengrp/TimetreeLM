@@ -45,7 +45,7 @@ from benchmarks.viral_adaptive_inference import (
 from timetreelm.timetree import Timetree, newick_to_timetree
 from timetreelm.timetree_model import (
     EnsembleTimingDecoder,
-    ShapeFirstTimetreeModel,
+    TimetreeLM,
     load_timing_checkpoint,
 )
 from timetreelm.training import resolve_device
@@ -58,7 +58,7 @@ def load_viral_joint_model(
     *,
     n_ensemble: int = 5,
     device: torch.device,
-) -> ShapeFirstTimetreeModel:
+) -> TimetreeLM:
     spec = TIMETREE_SPECS[model_name]
     shape_m = _load_shape_model_or_ensemble(
         track_a_dir, model_name, n_ensemble=n_ensemble, device=device
@@ -68,7 +68,7 @@ def load_viral_joint_model(
     timing_m = (
         t_members[0] if n_ensemble == 1 else EnsembleTimingDecoder(t_members).eval()
     )
-    return ShapeFirstTimetreeModel(
+    return TimetreeLM(
         shape_m.to(device=device, dtype=torch.float32).eval(),
         timing_m.to(device=device, dtype=torch.float32).eval(),
         shape_param_indices=spec["shape_param_indices"],
@@ -90,7 +90,7 @@ def _load_fig3_trees() -> tuple[dict[str, Any], list[Timetree], np.ndarray, list
 
 def run_b1_model(
     model_name: str,
-    joint_model: ShapeFirstTimetreeModel,
+    joint_model: TimetreeLM,
     cache_dir: Path,
     *,
     tau_coarse: int = 24,
@@ -164,7 +164,7 @@ def run_b1_model(
 
 def run_b2_model(
     model_name: str,
-    joint_model: ShapeFirstTimetreeModel,
+    joint_model: TimetreeLM,
     track_a_dir: Path,
     cache_dir: Path,
     *,
@@ -263,7 +263,7 @@ def run_b2_model(
 
 def run_seed_check_model(
     model_name: str,
-    joint_model: ShapeFirstTimetreeModel,
+    joint_model: TimetreeLM,
     track_a_dir: Path,
     cache_dir: Path,
     *,

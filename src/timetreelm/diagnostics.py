@@ -1,4 +1,4 @@
-"""Diagnostic lower-triangular heatmaps for FARMRATS-Pointer (Section 4.3).
+"""Diagnostic lower-triangular heatmaps for TimetreeLM ShapeLM.
 
 Computes all three diagnostic grids on the same (i, j) lower-triangular layout:
 1. Direct parent-attachment probabilities q_phi(a_i = j | s_{<i}) off the diagonal
@@ -20,7 +20,7 @@ import torch.nn.functional as F
 
 from timetreelm.events import EventSequence
 from timetreelm.hazards import q_to_cell_hazards
-from timetreelm.model import FarmratsPointer
+from timetreelm.model import ShapeLM
 from timetreelm.tokenizer import collate_events
 
 
@@ -38,7 +38,7 @@ class DiagnosticGrids:
 
 @torch.no_grad()
 def compute_diagnostic_grids(
-    model: FarmratsPointer,
+    model: ShapeLM,
     sequences: list[EventSequence],
     *,
     batch_size: int = 128,

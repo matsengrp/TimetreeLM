@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""FARMRATS-SBI Stage 0 validation: simulation, NLE training, and parameter recovery.
+"""TimetreeLM Stage 0 validation: simulation, NLE training, and parameter recovery.
 
-Trains ConditionalFarmratsPointer (AdaLN-Zero) on simulated (tree, theta) pairs from
+Trains ConditionalShapeLM (AdaLN-Zero) on simulated (tree, theta) pairs from
 three parametric ranked tree-shape models and evaluates:
 1. Surrogate NLL parity against exact analytical likelihoods
 2. Multi-K parameter recovery (K in {1, 10, 50}): RMSE, Pearson r, R^2, and 90% CI coverage
@@ -28,7 +28,7 @@ from scipy import stats
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.conditional import ConditionalShapeLM, ConditionalShapeLMConfig
 from timetreelm.sbi import (
     ConditionalEventDataset,
     bartlett_score_check,
@@ -36,7 +36,7 @@ from timetreelm.sbi import (
     evaluate_conditional_nll,
     multi_tree_log_likelihood_grid,
     posterior_from_log_likelihood_grid,
-    train_conditional_pointer,
+    train_conditional_shape_lm,
 )
 from timetreelm.simulators import (
     aldous_beta_log_prob,
@@ -94,8 +94,8 @@ def run_aldous_recovery(
         )
     )
 
-    model = ConditionalFarmratsPointer(
-        ConditionalPointerConfig(
+    model = ConditionalShapeLM(
+        ConditionalShapeLMConfig(
             theta_dim=1,
             isochronous=True,
             d_model=64,
@@ -105,7 +105,7 @@ def run_aldous_recovery(
             dropout=0.0,
         )
     )
-    train_res = train_conditional_pointer(
+    train_res = train_conditional_shape_lm(
         model,
         train_seqs,
         train_th,
@@ -194,7 +194,7 @@ def run_aldous_recovery(
         fig, axes = plt.subplots(1, 3, figsize=(12, 3.8), constrained_layout=True)
         for ax, k_trees in zip(axes, [1, 10, 50], strict=True):
             tv, sm, em = plot_data[k_trees]
-            ax.scatter(tv, sm, s=26, alpha=0.8, label="FARMRATS-SBI")
+            ax.scatter(tv, sm, s=26, alpha=0.8, label="TimetreeLM")
             ax.scatter(tv, em, s=16, alpha=0.5, marker="x", label="Exact posterior")
             ax.plot([lo, hi], [lo, hi], "k--", lw=1)
             ax.set_title(f"Aldous $\\beta$-splitting ($K={k_trees}$)")
@@ -253,8 +253,8 @@ def run_dc_recovery(
         )
     )
 
-    model = ConditionalFarmratsPointer(
-        ConditionalPointerConfig(
+    model = ConditionalShapeLM(
+        ConditionalShapeLMConfig(
             theta_dim=2,
             isochronous=False,
             d_model=64,
@@ -264,7 +264,7 @@ def run_dc_recovery(
             dropout=0.0,
         )
     )
-    train_res = train_conditional_pointer(
+    train_res = train_conditional_shape_lm(
         model,
         train_seqs,
         train_th,
@@ -418,8 +418,8 @@ def run_ptr4d_recovery(
         )
     )
 
-    model = ConditionalFarmratsPointer(
-        ConditionalPointerConfig(
+    model = ConditionalShapeLM(
+        ConditionalShapeLMConfig(
             theta_dim=4,
             isochronous=False,
             d_model=64,
@@ -429,7 +429,7 @@ def run_ptr4d_recovery(
             dropout=0.0,
         )
     )
-    train_res = train_conditional_pointer(
+    train_res = train_conditional_shape_lm(
         model,
         train_seqs,
         train_th,
@@ -520,7 +520,7 @@ def run_ptr4d_recovery(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="FARMRATS-SBI Stage 0 recovery benchmarks"
+        description="TimetreeLM Stage 0 recovery benchmarks"
     )
     parser.add_argument(
         "--device", default="cuda" if torch.cuda.is_available() else "cpu"

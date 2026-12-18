@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.conditional import ConditionalShapeLM, ConditionalShapeLMConfig
 from timetreelm.phylodynamics import (
     bd_labeled_timetree_log_density,
     bd_unlabeled_timetree_log_density,
@@ -17,7 +17,7 @@ from timetreelm.phylodynamics import (
     simulate_bdei,
     simulate_bdss,
 )
-from timetreelm.sbi import train_conditional_pointer
+from timetreelm.sbi import train_conditional_shape_lm
 from timetreelm.timetree import (
     Timetree,
     collate_timetrees,
@@ -27,7 +27,9 @@ from timetreelm.timetree import (
 )
 from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
+    EnsembleTimingDecoder,
     ShapeFirstTimetreeModel,
+    TimetreeLM,
     TimingDecoderConfig,
     load_timing_checkpoint,
     nested_fisher_decomposition,
@@ -214,8 +216,8 @@ def test_bd_analytical_density_parity_and_nested_fisher() -> None:
     tr_tts, va_tts = train_tts[:n_train], train_tts[n_train:]
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    shape_model = ConditionalFarmratsPointer(
-        ConditionalPointerConfig(
+    shape_model = ConditionalShapeLM(
+        ConditionalShapeLMConfig(
             theta_dim=2,
             isochronous=False,
             d_model=32,
@@ -224,7 +226,7 @@ def test_bd_analytical_density_parity_and_nested_fisher() -> None:
             num_layers=2,
         )
     )
-    train_conditional_pointer(
+    train_conditional_shape_lm(
         shape_model,
         [tt.seq for tt in tr_tts],
         th_shape_arr[:n_train],
@@ -259,7 +261,7 @@ def test_bd_analytical_density_parity_and_nested_fisher() -> None:
         ),
     )
 
-    joint = ShapeFirstTimetreeModel(
+    joint = TimetreeLM(
         shape_model, timing_model, shape_param_indices=(0, 2)
     )
     joint.eval()
@@ -326,9 +328,9 @@ def test_ensemble_conditional_pointer_normalization_and_jensen(
 ) -> None:
     """Per-step mixture ensemble is strictly normalized and obeys Jensen's inequality."""
     from timetreelm.conditional import (
-        ConditionalFarmratsPointer,
-        ConditionalPointerConfig,
-        EnsembleConditionalPointer,
+        ConditionalShapeLM,
+        ConditionalShapeLMConfig,
+        EnsembleConditionalShapeLM,
     )
     from timetreelm.events import enumerate_event_sequences
 
@@ -337,8 +339,8 @@ def test_ensemble_conditional_pointer_normalization_and_jensen(
     members = []
     for seed in range(3):
         torch.manual_seed(100 + seed)
-        m = ConditionalFarmratsPointer(
-            ConditionalPointerConfig(
+        m = ConditionalShapeLM(
+            ConditionalShapeLMConfig(
                 theta_dim=2,
                 isochronous=isochronous,
                 d_model=16,
@@ -354,7 +356,7 @@ def test_ensemble_conditional_pointer_normalization_and_jensen(
         m.eval()
         members.append(m)
 
-    ens = EnsembleConditionalPointer(members)
+    ens = EnsembleConditionalShapeLM(members)
     theta = torch.tensor([1.5, 0.4], dtype=torch.float32)
     with torch.no_grad():
         ens_lps = ens.log_prob(seqs, theta)
@@ -435,3 +437,56 @@ def test_ensemble_timing_decoder_equivariance_and_jensen() -> None:
 
         member_lps = torch.stack([m.log_prob(tts, theta) for m in members], dim=0)
         assert float(-lp_orig.mean().item()) < float(-member_lps.mean().item())
+
+
+def test_timetreelm_alias_and_joint_sampling() -> None:
+    """TimetreeLM is the primary joint class (with ShapeFirstTimetreeModel alias) and samples full timetrees."""
+    assert ShapeFirstTimetreeModel is TimetreeLM
+
+    torch.manual_seed(0)
+    shape_m = ConditionalShapeLM(
+        ConditionalShapeLMConfig(
+            theta_dim=2,
+            isochronous=False,
+            d_model=16,
+            num_heads=2,
+            num_layers=1,
+            d_ff=32,
+        )
+    )
+    timing_members = [
+        ConditionalTimingDecoder(
+            TimingDecoderConfig(
+                theta_dim=3,
+                timescale_index=1,
+                include_root_stem=True,
+                d_model=16,
+                num_heads=2,
+                num_encoder_layers=1,
+                num_decoder_layers=1,
+                d_ff=32,
+                num_mixtures=4,
+            )
+        )
+        for _ in range(2)
+    ]
+    shape_m.eval()
+    for m in timing_members:
+        m.eval()
+
+    theta = torch.tensor([2.5, 4.0, 0.4], dtype=torch.float32)
+
+    for timing_comp in (timing_members[0], EnsembleTimingDecoder(timing_members)):
+        joint = TimetreeLM(shape_m, timing_comp, shape_param_indices=(0, 2))
+        gen = torch.Generator().manual_seed(7)
+        tts, lps = joint.sample(n_tips=8, theta=theta, n_samples=3, generator=gen)
+        assert len(tts) == 3
+        assert lps.shape == (3,)
+        for tt in tts:
+            assert tt.n_tips == 8
+            assert not tt.seq.isochronous
+            assert tt.root_stem is not None and tt.root_stem > 0.0
+            assert np.all(tt.waiting_times > 0.0)
+        recomputed = joint.log_prob(tts, theta)
+        assert torch.allclose(lps, recomputed, atol=1e-5, rtol=1e-5)
+

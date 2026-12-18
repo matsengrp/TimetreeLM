@@ -1,6 +1,6 @@
-"""Track A: Ranked-shape FARMRATS-SBI vs. PhyloDeep benchmark (n in [200, 500]).
+"""Track A: Ranked-shape TimetreeLM vs. PhyloDeep benchmark (n in [200, 500]).
 
-Benchmarks pure ranked-tree-shape ConditionalFarmratsPointer (zero branch-length
+Benchmarks pure ranked-tree-shape ConditionalShapeLM (zero branch-length
 information) head-to-head against PhyloDeep (CNN-CBLV, FFNN-SS) and BEAST2 across:
   A1. Published Fig_3 300-tree benchmark: 3-way model selection (BD / BDEI / BDSS)
       and dimensionless parameter recovery (R_0, inc_ratio, X_SS, f_SS) with known p.
@@ -39,9 +39,9 @@ from benchmarks.phylodeep_bridge import (
     run_live_phylodeep_batch,
 )
 from timetreelm.conditional import (
-    ConditionalFarmratsPointer,
-    ConditionalPointerConfig,
-    EnsembleConditionalPointer,
+    ConditionalShapeLM,
+    ConditionalShapeLMConfig,
+    EnsembleConditionalShapeLM,
 )
 from timetreelm.events import EventSequence
 from timetreelm.phylodynamics import (
@@ -65,7 +65,7 @@ from timetreelm.sbi import (
     per_event_kl_divergence,
     save_conditional_checkpoint,
     summarize_qmc_posterior,
-    train_conditional_pointer,
+    train_conditional_shape_lm,
 )
 from timetreelm.training import TrainConfig, resolve_device
 from timetreelm.tree import newick_to_events
@@ -328,13 +328,13 @@ def get_or_train_models(
     seed: int,
     device: torch.device,
 ) -> tuple[
-    dict[str, ConditionalFarmratsPointer | EnsembleConditionalPointer], dict[str, Any]
+    dict[str, ConditionalShapeLM | EnsembleConditionalShapeLM], dict[str, Any]
 ]:
     ckpt_dir = out_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     data_cache = out_dir / f"train_data_{n_train}_{n_val}_s{seed}.pkl"
 
-    models: dict[str, ConditionalFarmratsPointer | EnsembleConditionalPointer] = {}
+    models: dict[str, ConditionalShapeLM | EnsembleConditionalShapeLM] = {}
     train_meta: dict[str, Any] = {}
     target_models = MODEL_NAMES if only_models is None else tuple(only_models)
 
@@ -374,7 +374,7 @@ def get_or_train_models(
             continue
         spec = MODEL_SPECS[m]
         ckpt_paths = _shape_ckpt_paths(ckpt_dir, m, n_ensemble)
-        members: list[ConditionalFarmratsPointer] = []
+        members: list[ConditionalShapeLM] = []
         member_metas: list[dict[str, Any]] = []
 
         for ens_idx, ckpt_path in enumerate(ckpt_paths):
@@ -385,7 +385,7 @@ def get_or_train_models(
                 member_metas.append(extra)
                 continue
 
-            cfg = ConditionalPointerConfig(
+            cfg = ConditionalShapeLMConfig(
                 theta_dim=spec["theta_dim"],
                 isochronous=False,
                 d_model=d_model,
@@ -395,7 +395,7 @@ def get_or_train_models(
                 d_rel=32,
                 dropout=0.05,
             )
-            model = ConditionalFarmratsPointer(cfg)
+            model = ConditionalShapeLM(cfg)
             print(
                 f"[Train] {m:4s} [ens {ens_idx + 1}/{n_ensemble}] "
                 f"(theta_dim={spec['theta_dim']}, params={model.num_parameters():,}, "
@@ -415,7 +415,7 @@ def get_or_train_models(
                 bucket_by_length=True,
             )
             ds = datasets[m]
-            res = train_conditional_pointer(
+            res = train_conditional_shape_lm(
                 model,
                 ds["train_seqs"],
                 ds["train_thetas"],
@@ -446,7 +446,7 @@ def get_or_train_models(
             models[m] = members[0]
             train_meta[m] = member_metas[0]
         else:
-            models[m] = EnsembleConditionalPointer(members).eval()
+            models[m] = EnsembleConditionalShapeLM(members).eval()
             train_meta[m] = {
                 "n_ensemble": n_ensemble,
                 "members": member_metas,
@@ -464,7 +464,7 @@ def get_or_train_models(
 
 
 def evaluate_models_on_trees(
-    models: dict[str, ConditionalFarmratsPointer],
+    models: dict[str, ConditionalShapeLM],
     seqs: list[EventSequence],
     sampling_probas: np.ndarray,
     *,
@@ -516,7 +516,7 @@ def evaluate_models_on_trees(
 
 
 def run_experiment_a1_fig3(
-    models: dict[str, ConditionalFarmratsPointer],
+    models: dict[str, ConditionalShapeLM],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     print("\n=== Experiment A1: Published Fig_3 300-tree Benchmark ===")
     fig3 = load_fig3_benchmark()
@@ -550,7 +550,7 @@ def run_experiment_a1_fig3(
 
     print(
         f"  [Model Selection, 300 trees, {dt:.1f}s] "
-        f"FARMRATS-SBI (shape-only): {shape_ms['accuracy'] * 100:.1f}% "
+        f"TimetreeLM (shape-only): {shape_ms['accuracy'] * 100:.1f}% "
         f"(BD={shape_ms['per_class_accuracy']['BD'] * 100:.0f}%, "
         f"BDEI={shape_ms['per_class_accuracy']['BDEI'] * 100:.0f}%, "
         f"BDSS={shape_ms['per_class_accuracy']['BDSS'] * 100:.0f}%)"
@@ -684,7 +684,7 @@ def run_experiment_a1_fig3(
 
 
 def run_experiment_a2_clock_warp(
-    models: dict[str, ConditionalFarmratsPointer | EnsembleConditionalPointer],
+    models: dict[str, ConditionalShapeLM | EnsembleConditionalShapeLM],
     *,
     n_per_model: int = 50,
     cached_warp_baselines: dict[str, Any] | None = None,
@@ -859,7 +859,7 @@ def run_experiment_a2_clock_warp(
 
 
 def run_experiment_a3_multi_k(
-    models: dict[str, ConditionalFarmratsPointer],
+    models: dict[str, ConditionalShapeLM],
     out_dir: Path,
     *,
     n_groups_per_model: int = 20,
@@ -1046,7 +1046,7 @@ def run_experiment_a3_multi_k(
 
 
 def run_experiment_a4_kl_localization(
-    models: dict[str, ConditionalFarmratsPointer],
+    models: dict[str, ConditionalShapeLM],
     *,
     n_trees_per_model: int = 50,
     n_bins: int = 20,
@@ -1105,7 +1105,7 @@ def run_experiment_a4_kl_localization(
     th_bd_ctrl = np.stack(
         [bd_tgt["R_nought"].to_numpy(), bd_tgt["sampling_proba"].to_numpy()], axis=1
     )
-    neutral_ctrl = ConditionalFarmratsPointer(models["BD"].config).to(
+    neutral_ctrl = ConditionalShapeLM(models["BD"].config).to(
         models["BD"].current_device()
     )
     neutral_ctrl.eval()
@@ -1157,7 +1157,7 @@ def make_track_a_plots(
     x = np.arange(len(warp_keys))
     fig, axes = plt.subplots(1, 2, figsize=(11.5, 4.4))
     for method, lbl, color, marker in [
-        ("FARMRATS_SBI_shape", "FARMRATS-SBI (ranked shape)", "#1b9e77", "o"),
+        ("FARMRATS_SBI_shape", "TimetreeLM (ranked shape)", "#1b9e77", "o"),
         ("CNN_CBLV", "PhyloDeep CNN-CBLV", "#d95f02", "s"),
         ("FFNN_SS", "PhyloDeep FFNN-SS", "#7570b3", "^"),
     ]:
@@ -1184,7 +1184,7 @@ def make_track_a_plots(
     ks = [1, 5, 20]
     fig, axes = plt.subplots(1, 3, figsize=(13.5, 4.2))
     for method, lbl, color, marker in [
-        ("FARMRATS_SBI_shape", "FARMRATS-SBI (exact pooling)", "#1b9e77", "o"),
+        ("FARMRATS_SBI_shape", "TimetreeLM (exact pooling)", "#1b9e77", "o"),
         ("CNN_CBLV", "PhyloDeep CNN-CBLV (avg)", "#d95f02", "s"),
         ("FFNN_SS", "PhyloDeep FFNN-SS (avg)", "#7570b3", "^"),
     ]:
@@ -1305,7 +1305,7 @@ def make_track_a_plots(
             s=18,
             alpha=0.65,
             color="#1b9e77",
-            label="FARMRATS-SBI (shape-only)",
+            label="TimetreeLM (shape-only)",
         )
         lo, hi = float(yt.min()), float(yt.max())
         ax.plot([lo, hi], [lo, hi], "k--", lw=1.2)

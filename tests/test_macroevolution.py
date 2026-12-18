@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 import torch
 
-from timetreelm.conditional import ConditionalFarmratsPointer, ConditionalPointerConfig
+from timetreelm.conditional import ConditionalShapeLM, ConditionalShapeLMConfig
 from timetreelm.events import enumerate_event_sequences
 from timetreelm.macroevolution import (
     cherry_count,
@@ -33,7 +33,7 @@ from timetreelm.phylodynamics import power_clock_warp
 from timetreelm.timetree import Timetree, timetree_to_newick
 from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
-    ShapeFirstTimetreeModel,
+    TimetreeLM,
     TimingDecoderConfig,
     train_timing_decoder,
 )
@@ -149,8 +149,8 @@ def test_yule_analytical_density_cherry_offset_and_shape_first_parity() -> None:
     thetas = np.zeros((n_train + n_val, 2), dtype=np.float32)
     thetas[:, 1] = 1.0  # (turnover=0, tau=1)
 
-    shape_m = ConditionalFarmratsPointer(
-        ConditionalPointerConfig(
+    shape_m = ConditionalShapeLM(
+        ConditionalShapeLMConfig(
             theta_dim=1,
             isochronous=True,
             d_model=16,
@@ -184,7 +184,7 @@ def test_yule_analytical_density_cherry_offset_and_shape_first_parity() -> None:
             epochs=20, batch_size=64, lr=3e-3, seed=0, device=device, restore_best=True
         ),
     )
-    joint = ShapeFirstTimetreeModel(shape_m, timing_m, shape_param_indices=(0,))
+    joint = TimetreeLM(shape_m, timing_m, shape_param_indices=(0,))
     joint.eval()
 
     # Test parity at a DIFFERENT timescale tau = 1 / 2.5 = 0.4 (testing exact equivariance!).

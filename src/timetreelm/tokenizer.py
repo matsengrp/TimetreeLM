@@ -162,7 +162,7 @@ def prepare_event_example(
 
 @dataclass
 class EventBatch:
-    """Padded batch of variable-tip event sequences ready for FARMRATS-Pointer."""
+    """Padded batch of variable-tip event sequences ready for ShapeLM."""
 
     tokens: torch.Tensor  # (B, L_max, 7) float32
     step_mask: torch.Tensor  # (B, L_max) bool

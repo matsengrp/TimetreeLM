@@ -1,6 +1,6 @@
-"""Track B: Shape-First full-timetree FARMRATS-SBI vs. PhyloDeep & BEAST2 (n in [200, 500]).
+"""Track B: Shape-First full-timetree TimetreeLM vs. PhyloDeep & BEAST2 (n in [200, 500]).
 
-Extends Track A's ranked-shape ConditionalFarmratsPointer with the causal
+Extends Track A's ranked-shape ConditionalShapeLM with the causal
 ConditionalTimingDecoder (Eq. 9 of sbi_direction.tex) and benchmarks head-to-head
 against PhyloDeep (CNN-CBLV, FFNN-SS) and BEAST2 across:
   B0. Analytical BD density parity on Fig_3's 100 BD trees (n in [200, 500]),
@@ -50,7 +50,7 @@ from benchmarks.viral_adaptive_inference import (
     NeuralViralGroupEvaluator,
     refine_viral_group_posterior,
 )
-from timetreelm.conditional import EnsembleConditionalPointer
+from timetreelm.conditional import EnsembleConditionalShapeLM
 from timetreelm.phylodynamics import (
     PHYLODEEP_FRACTION_SS_BOUNDS,
     PHYLODEEP_INCUBATION_RATIO_BOUNDS,
@@ -76,7 +76,7 @@ from timetreelm.timetree import (
 from timetreelm.timetree_model import (
     ConditionalTimingDecoder,
     EnsembleTimingDecoder,
-    ShapeFirstTimetreeModel,
+    TimetreeLM,
     TimingDecoderConfig,
     load_timing_checkpoint,
     nested_fisher_decomposition,
@@ -237,7 +237,7 @@ def _load_shape_model_or_ensemble(
             )
         m, _ = load_conditional_checkpoint(p, device=device)
         members.append(m.eval())
-    return EnsembleConditionalPointer(members).eval()
+    return EnsembleConditionalShapeLM(members).eval()
 
 
 def get_or_train_timetree_models(
@@ -256,7 +256,7 @@ def get_or_train_timetree_models(
     n_workers: int,
     seed: int,
     device: torch.device,
-) -> tuple[dict[str, ShapeFirstTimetreeModel], dict[str, Any]]:
+) -> tuple[dict[str, TimetreeLM], dict[str, Any]]:
     ckpt_dir = out_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     data_cache = out_dir / f"timetree_data_{n_train}_{n_val}_s{seed}.pkl"
@@ -292,7 +292,7 @@ def get_or_train_timetree_models(
                 f"[Data] Cached to {data_cache} (total {time.perf_counter() - t0:.1f}s)"
             )
 
-    joint_models: dict[str, ShapeFirstTimetreeModel] = {}
+    joint_models: dict[str, TimetreeLM] = {}
     train_meta: dict[str, Any] = {}
 
     for idx, m in enumerate(MODEL_NAMES):
@@ -377,7 +377,7 @@ def get_or_train_timetree_models(
             t_members[0] if n_ensemble == 1 else EnsembleTimingDecoder(t_members).eval()
         )
         if shape_model is not None:
-            joint_models[m] = ShapeFirstTimetreeModel(
+            joint_models[m] = TimetreeLM(
                 shape_model,
                 timing_combined,
                 shape_param_indices=spec["shape_param_indices"],
@@ -483,7 +483,7 @@ def summarize_weighted_posterior(
 
 @torch.no_grad()
 def evaluate_factored_timetree_ll(
-    joint_model: ShapeFirstTimetreeModel,
+    joint_model: TimetreeLM,
     model_name: str,
     timetrees: list[Timetree],
     sampling_probas: np.ndarray,
@@ -572,7 +572,7 @@ def evaluate_factored_timetree_ll(
 
 
 def run_experiment_b0_bd_parity(
-    bd_joint: ShapeFirstTimetreeModel,
+    bd_joint: TimetreeLM,
 ) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
     print(
         "\n=== Experiment B0: Large-Tree Analytical BD Density Parity (Fig_3, n in [200, 500]) ==="
@@ -655,7 +655,7 @@ def run_experiment_b0_bd_parity(
 
 
 def run_experiment_b1_fig3(
-    joint_models: dict[str, ShapeFirstTimetreeModel],
+    joint_models: dict[str, TimetreeLM],
     track_a_summary_path: Path,
     *,
     use_adaptive_fp32: bool = True,
@@ -971,7 +971,7 @@ def run_experiment_b1_fig3(
 
 
 def run_experiment_b2_multi_k(
-    joint_models: dict[str, ShapeFirstTimetreeModel],
+    joint_models: dict[str, TimetreeLM],
     track_a_dir: Path,
     *,
     k_values: tuple[int, ...] = (1, 5, 20),
@@ -1199,7 +1199,7 @@ def run_experiment_b2_multi_k(
 
 
 def run_experiment_b3_nested_fisher(
-    joint_models: dict[str, ShapeFirstTimetreeModel],
+    joint_models: dict[str, TimetreeLM],
     *,
     n_trees: int = 40,
     seed: int = 999,
@@ -1324,7 +1324,7 @@ def make_track_b_plots(
     w = 0.2
     fig, ax = plt.subplots(figsize=(13.5, 4.8))
     for offset, key, lbl, color in [
-        (-1.5 * w, "ShapeFirst_timetree", "FARMRATS Shape-First (timetree)", "#1b9e77"),
+        (-1.5 * w, "ShapeFirst_timetree", "TimetreeLM Shape-First (timetree)", "#1b9e77"),
         (-0.5 * w, "CNN_CBLV", "PhyloDeep CNN-CBLV", "#d95f02"),
         (0.5 * w, "FFNN_SS", "PhyloDeep FFNN-SS", "#7570b3"),
         (1.5 * w, "BEAST2", "BEAST2 (converged)", "#666666"),
@@ -1423,7 +1423,7 @@ def make_track_b_plots(
         for key, lbl, color, marker in [
             (
                 "ShapeFirst_timetree",
-                "FARMRATS Shape-First (exact pooling)",
+                "TimetreeLM Shape-First (exact pooling)",
                 "#1b9e77",
                 "o",
             ),
