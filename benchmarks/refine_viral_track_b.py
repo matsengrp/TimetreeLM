@@ -30,7 +30,11 @@ from benchmarks.phylodeep_bridge import (
     load_fig3_benchmark,
     load_supp_table5_model_selection,
 )
-from benchmarks.phylodeep_track_a import confusion_and_accuracy, regression_metrics
+from benchmarks.phylodeep_track_a import (
+    confusion_and_accuracy,
+    load_pickle_compat,
+    regression_metrics,
+)
 from benchmarks.phylodeep_track_b import (
     MODEL_NAMES,
     TIMETREE_SPECS,
@@ -185,8 +189,7 @@ def run_b2_model(
     suffix = f"_{shard_tag}" if shard_tag else ""
     out_path = cache_dir / f"b2_{model_name}{suffix}.json"
     pkl_path = track_a_dir / f"multi_k_data_g{n_groups_per_model}_k20_s{data_seed}.pkl"
-    with open(pkl_path, "rb") as f:
-        groups = pickle.load(f)
+    groups = load_pickle_compat(pkl_path)
     g_lo = max(0, int(group_start))
     g_hi = len(groups) if group_end is None else min(len(groups), int(group_end))
     target_indices = list(range(g_lo, g_hi))
@@ -277,8 +280,7 @@ def run_seed_check_model(
     cache_dir.mkdir(parents=True, exist_ok=True)
     out_path = cache_dir / f"seed_check_{model_name}.json"
     pkl_path = track_a_dir / "multi_k_data_g20_k20_s2803.pkl"
-    with open(pkl_path, "rb") as f:
-        groups = pickle.load(f)
+    groups = load_pickle_compat(pkl_path)
     m_groups = [(i, g) for i, g in enumerate(groups) if g["model"] == model_name][:n_check_groups]
 
     report: dict[str, Any] = {"model": model_name, "checks": {}}
@@ -488,10 +490,8 @@ def merge_and_summarize(
             for kk, vv in d_sh.get("by_K", {}).items():
                 merged_by_k.setdefault(kk, {}).update(vv)
         b2_caches[m] = {"by_K": merged_by_k}
-    with open(track_a_dir / "multi_k_data_g20_k20_s2803.pkl", "rb") as f:
-        groups = pickle.load(f)
-    with open(track_a_dir / "multi_k_phylodeep_live.pkl", "rb") as f:
-        pd_live = pickle.load(f)
+    groups = load_pickle_compat(track_a_dir / "multi_k_data_g20_k20_s2803.pkl")
+    pd_live = load_pickle_compat(track_a_dir / "multi_k_phylodeep_live.pkl")
     n_groups = len(groups)
     k_max = 20
     pd_probs = {
