@@ -67,10 +67,34 @@ from timetreelm.sbi import (
     summarize_qmc_posterior,
     train_conditional_shape_lm,
 )
+from timetreelm.timetree import Timetree, simulated_to_timetree
 from timetreelm.training import TrainConfig, resolve_device
 from timetreelm.tree import newick_to_events
 
 MODEL_NAMES = ("BD", "BDEI", "BDSS")
+
+# Indices mapping full timetree theta (with infectious_period=1.0 at index 1)
+# onto Track A's dimensionless shape theta.
+SHAPE_PARAM_INDICES: dict[str, tuple[int, ...]] = {
+    "BD": (0, 2),
+    "BDEI": (0, 2, 3),
+    "BDSS": (0, 2, 3, 4),
+}
+
+
+class _LegacyFarmrats2Unpickler(pickle.Unpickler):
+    """Remap pre-rename ``farmrats2.*`` module paths onto ``timetreelm.*``."""
+
+    def find_class(self, module: str, name: str) -> Any:
+        if module == "farmrats2" or module.startswith("farmrats2."):
+            module = "timetreelm" + module[len("farmrats2") :]
+        return super().find_class(module, name)
+
+
+def load_pickle_compat(path: Path | str) -> Any:
+    """Load a pickle written either before or after the farmrats2 -> timetreelm rename."""
+    with open(path, "rb") as f:
+        return _LegacyFarmrats2Unpickler(f).load()
 
 # Model specifications for Track A (dimensionless parameters + known sampling_proba last).
 MODEL_SPECS: dict[str, dict[str, Any]] = {
@@ -109,37 +133,38 @@ MODEL_SPECS: dict[str, dict[str, Any]] = {
 
 def _sim_chunk_worker(
     args: tuple[str, int, int, int, int],
-) -> tuple[list[EventSequence], np.ndarray]:
+) -> tuple[list[Timetree], np.ndarray]:
     model_name, count, seed, min_tips, max_tips = args
     rng = np.random.default_rng(seed)
-    seqs: list[EventSequence] = []
+    tts: list[Timetree] = []
     thetas: list[list[float]] = []
 
-    while len(seqs) < count:
+    while len(tts) < count:
         n_tips = int(rng.integers(min_tips, max_tips + 1))
         r0 = float(rng.uniform(*PHYLODEEP_R0_BOUNDS))
+        inf_p = 1.0
         p = float(rng.uniform(*PHYLODEEP_SAMPLING_PROBA_BOUNDS))
         try:
             if model_name == "BD":
-                tr = simulate_bd(r0, 1.0, p, n_tips, rng=rng)
-                th = [r0, p]
+                tr = simulate_bd(r0, inf_p, p, n_tips, rng=rng)
+                th = [r0, inf_p, p]
             elif model_name == "BDEI":
                 inc_r = float(rng.uniform(*PHYLODEEP_INCUBATION_RATIO_BOUNDS))
-                tr = simulate_bdei(r0, 1.0, inc_r, p, n_tips, rng=rng)
-                th = [r0, inc_r, p]
+                tr = simulate_bdei(r0, inf_p, inc_r, p, n_tips, rng=rng)
+                th = [r0, inf_p, inc_r, p]
             elif model_name == "BDSS":
                 x_ss = float(rng.uniform(*PHYLODEEP_X_TRANSMISSION_BOUNDS))
                 f_ss = float(rng.uniform(*PHYLODEEP_FRACTION_SS_BOUNDS))
-                tr = simulate_bdss(r0, 1.0, x_ss, f_ss, p, n_tips, rng=rng)
-                th = [r0, x_ss, f_ss, p]
+                tr = simulate_bdss(r0, inf_p, x_ss, f_ss, p, n_tips, rng=rng)
+                th = [r0, inf_p, x_ss, f_ss, p]
             else:
                 raise ValueError(f"Unknown model {model_name}")
         except RuntimeError:
             continue
-        seqs.append(tr.seq)
+        tts.append(simulated_to_timetree(tr, include_root_stem=True))
         thetas.append(th)
 
-    return seqs, np.asarray(thetas, dtype=np.float32)
+    return tts, np.asarray(thetas, dtype=np.float32)
 
 
 def simulate_training_split(
@@ -150,6 +175,7 @@ def simulate_training_split(
     seed: int,
     n_workers: int,
 ) -> dict[str, Any]:
+    """Simulate full unit-timescale Timetrees for shared Track A / Track B caching."""
     total = n_train + n_val
     min_tips, max_tips = PHYLODEEP_LARGE_TIPS
     chunk_sizes = [total // n_workers] * n_workers
@@ -160,26 +186,44 @@ def simulate_training_split(
         for idx, c in enumerate(chunk_sizes)
         if c > 0
     ]
-    all_seqs: list[EventSequence] = []
+    all_tts: list[Timetree] = []
     all_th: list[np.ndarray] = []
     if n_workers <= 1:
         for t in tasks:
-            s, th = _sim_chunk_worker(t)
-            all_seqs.extend(s)
+            tts, th = _sim_chunk_worker(t)
+            all_tts.extend(tts)
             all_th.append(th)
     else:
         with ProcessPoolExecutor(max_workers=n_workers) as pool:
-            for s, th in pool.map(_sim_chunk_worker, tasks):
-                all_seqs.extend(s)
+            for tts, th in pool.map(_sim_chunk_worker, tasks):
+                all_tts.extend(tts)
                 all_th.append(th)
 
     thetas_arr = np.concatenate(all_th, axis=0)
     return {
-        "train_seqs": all_seqs[:n_train],
+        "train_tts": all_tts[:n_train],
         "train_thetas": thetas_arr[:n_train],
-        "val_seqs": all_seqs[n_train:],
+        "val_tts": all_tts[n_train:],
         "val_thetas": thetas_arr[n_train:],
     }
+
+
+def extract_shape_dataset(ds: dict[str, Any], model_name: str) -> dict[str, Any]:
+    """Extract (train_seqs, train_thetas, val_seqs, val_thetas) from a shared or legacy cache."""
+    if "train_tts" in ds:
+        shape_idx = list(SHAPE_PARAM_INDICES[model_name])
+        train_th = np.asarray(ds["train_thetas"], dtype=np.float32)
+        val_th = np.asarray(ds["val_thetas"], dtype=np.float32)
+        if train_th.shape[1] == len(shape_idx) + 1:
+            train_th = train_th[:, shape_idx]
+            val_th = val_th[:, shape_idx]
+        return {
+            "train_seqs": [tt.seq for tt in ds["train_tts"]],
+            "train_thetas": train_th,
+            "val_seqs": [tt.seq for tt in ds["val_tts"]],
+            "val_thetas": val_th,
+        }
+    return ds
 
 
 def _sim_multi_k_group_worker(
@@ -324,6 +368,9 @@ def get_or_train_models(
     num_layers: int,
     n_ensemble: int = 1,
     only_models: tuple[str, ...] | None = None,
+    shared_data_cache: Path | None = None,
+    data_seed: int | None = None,
+    data_model_stride: int = 100_000,
     n_workers: int,
     seed: int,
     device: torch.device,
@@ -332,7 +379,16 @@ def get_or_train_models(
 ]:
     ckpt_dir = out_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
-    data_cache = out_dir / f"train_data_{n_train}_{n_val}_s{seed}.pkl"
+    eff_data_seed = seed if data_seed is None else data_seed
+    if shared_data_cache is not None:
+        data_cache = Path(shared_data_cache)
+    else:
+        legacy_cache = out_dir / f"train_data_{n_train}_{n_val}_s{eff_data_seed}.pkl"
+        data_cache = (
+            legacy_cache
+            if legacy_cache.exists()
+            else out_dir / f"timetree_data_{n_train}_{n_val}_s{eff_data_seed}.pkl"
+        )
 
     models: dict[str, ConditionalShapeLM | EnsembleConditionalShapeLM] = {}
     train_meta: dict[str, Any] = {}
@@ -347,26 +403,31 @@ def get_or_train_models(
     if need_train:
         if data_cache.exists():
             print(f"[Data] Loading cached simulated training sets from {data_cache}")
-            with open(data_cache, "rb") as f:
-                datasets = pickle.load(f)
+            datasets = load_pickle_compat(data_cache)
         else:
             t0 = time.perf_counter()
             print(
-                f"[Data] Simulating {n_train} train + {n_val} val trees/model "
-                f"(n in [200, 500]) with {n_workers} workers..."
+                f"[Data] Simulating {n_train} train + {n_val} val full timetrees/model "
+                f"(n in [200, 500], data_seed={eff_data_seed}, stride={data_model_stride}) "
+                f"with {n_workers} workers..."
             )
             for idx, m in enumerate(MODEL_NAMES):
                 tm = time.perf_counter()
                 datasets[m] = simulate_training_split(
-                    m, n_train, n_val, seed=seed + 100_000 * idx, n_workers=n_workers
+                    m,
+                    n_train,
+                    n_val,
+                    seed=eff_data_seed + data_model_stride * idx,
+                    n_workers=n_workers,
                 )
                 print(
-                    f"  {m:4s}: simulated {n_train + n_val} trees in {time.perf_counter() - tm:.1f}s"
+                    f"  {m:4s}: simulated {n_train + n_val} timetrees in {time.perf_counter() - tm:.1f}s"
                 )
+            data_cache.parent.mkdir(parents=True, exist_ok=True)
             with open(data_cache, "wb") as f:
                 pickle.dump(datasets, f)
             print(
-                f"[Data] Cached to {data_cache} (total {time.perf_counter() - t0:.1f}s)"
+                f"[Data] Cached full Timetree dataset to {data_cache} (total {time.perf_counter() - t0:.1f}s)"
             )
 
     for idx, m in enumerate(MODEL_NAMES):
@@ -414,7 +475,7 @@ def get_or_train_models(
                 amp=True,
                 bucket_by_length=True,
             )
-            ds = datasets[m]
+            ds = extract_shape_dataset(datasets[m], m)
             res = train_conditional_shape_lm(
                 model,
                 ds["train_seqs"],
@@ -874,8 +935,7 @@ def run_experiment_a3_multi_k(
     )
     cache_path = out_dir / f"multi_k_data_g{n_groups_per_model}_k{k_max}_s{seed}.pkl"
     if cache_path.exists():
-        with open(cache_path, "rb") as f:
-            groups = pickle.load(f)
+        groups = load_pickle_compat(cache_path)
     else:
         min_tips, max_tips = PHYLODEEP_LARGE_TIPS
         groups = []
@@ -902,8 +962,7 @@ def run_experiment_a3_multi_k(
     pd_cache_path = out_dir / "multi_k_phylodeep_live.pkl"
     if pd_cache_path.exists():
         print(f"  Loading cached PhyloDeep predictions from {pd_cache_path}")
-        with open(pd_cache_path, "rb") as f:
-            pd_live = pickle.load(f)
+        pd_live = load_pickle_compat(pd_cache_path)
     else:
         print(f"  Running live PhyloDeep on {n_total} replicate trees...")
         t0 = time.perf_counter()
@@ -1342,6 +1401,24 @@ def main() -> None:
         default=None,
         help="Train/cache only the specified subset of models and exit before A1-A4 eval.",
     )
+    parser.add_argument(
+        "--shared-data-cache",
+        type=str,
+        default=None,
+        help="Optional path to a shared full-Timetree dataset pickle reused with Track B.",
+    )
+    parser.add_argument(
+        "--data-seed",
+        type=int,
+        default=None,
+        help="Optional simulation seed decoupled from --seed (defaults to --seed).",
+    )
+    parser.add_argument(
+        "--data-model-stride",
+        type=int,
+        default=100_000,
+        help="Per-model simulation seed offset (default 100_000).",
+    )
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
 
@@ -1361,6 +1438,11 @@ def main() -> None:
         num_layers=args.num_layers,
         n_ensemble=args.n_ensemble,
         only_models=tuple(args.train_only_models) if args.train_only_models else None,
+        shared_data_cache=Path(args.shared_data_cache)
+        if args.shared_data_cache
+        else None,
+        data_seed=args.data_seed,
+        data_model_stride=args.data_model_stride,
         n_workers=args.n_workers,
         seed=args.seed,
         device=device,

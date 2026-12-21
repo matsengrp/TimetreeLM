@@ -332,8 +332,9 @@ def _load_or_simulate_bd_groups() -> list[dict]:
         / "multi_k_data_g20_k20_s2803.pkl"
     )
     if cache.exists():
-        with open(cache, "rb") as f:
-            groups = pickle.load(f)
+        from benchmarks.phylodeep_track_a import load_pickle_compat
+
+        groups = load_pickle_compat(cache)
         return [g for g in groups if g["model"] == "BD"]
 
     # Deterministic fallback if the cached multi-K pickle is absent (e.g. clean CI checkout).

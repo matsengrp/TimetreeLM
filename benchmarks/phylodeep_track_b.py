@@ -44,7 +44,11 @@ from benchmarks.phylodeep_bridge import (
     load_supp_table5_model_selection,
     run_live_phylodeep_batch,
 )
-from benchmarks.phylodeep_track_a import confusion_and_accuracy, regression_metrics
+from benchmarks.phylodeep_track_a import (
+    confusion_and_accuracy,
+    load_pickle_compat,
+    regression_metrics,
+)
 from benchmarks.viral_adaptive_inference import (
     DEFAULT_STAGE_COUNTS,
     NeuralViralGroupEvaluator,
@@ -194,10 +198,16 @@ def simulate_timetree_split(
     ]
     all_tts: list[Timetree] = []
     all_th: list[np.ndarray] = []
-    with ProcessPoolExecutor(max_workers=n_workers) as pool:
-        for tts, th in pool.map(_sim_timetree_chunk, tasks):
+    if n_workers <= 1:
+        for t in tasks:
+            tts, th = _sim_timetree_chunk(t)
             all_tts.extend(tts)
             all_th.append(th)
+    else:
+        with ProcessPoolExecutor(max_workers=n_workers) as pool:
+            for tts, th in pool.map(_sim_timetree_chunk, tasks):
+                all_tts.extend(tts)
+                all_th.append(th)
     th_arr = np.concatenate(all_th, axis=0)
     return {
         "train_tts": all_tts[:n_train],
@@ -205,6 +215,62 @@ def simulate_timetree_split(
         "val_tts": all_tts[n_train:],
         "val_thetas": th_arr[n_train:],
     }
+
+
+def verify_timetree_cache_matches_track_a(
+    timetree_datasets: dict[str, Any],
+    track_a_datasets: dict[str, Any],
+    models: tuple[str, ...] = MODEL_NAMES,
+) -> dict[str, dict[str, int]]:
+    """Assert bit-for-bit equality of (tt.seq, theta[shape_param_indices]) vs Track A cache."""
+    verified: dict[str, dict[str, int]] = {}
+    for m in models:
+        if m not in timetree_datasets:
+            raise AssertionError(f"Model {m} missing from timetree dataset cache")
+        if m not in track_a_datasets:
+            raise AssertionError(f"Model {m} missing from Track A dataset cache")
+        spec = TIMETREE_SPECS[m]
+        shape_idx = list(spec["shape_param_indices"])
+        tau_idx = int(spec["timescale_index"])
+        tt_ds = timetree_datasets[m]
+        ta_ds = track_a_datasets[m]
+
+        split_counts: dict[str, int] = {}
+        for split in ("train", "val"):
+            tts = tt_ds[f"{split}_tts"]
+            tt_th = np.asarray(tt_ds[f"{split}_thetas"], dtype=np.float32)
+            if f"{split}_seqs" in ta_ds:
+                ta_seqs = ta_ds[f"{split}_seqs"]
+            else:
+                ta_seqs = [tt.seq for tt in ta_ds[f"{split}_tts"]]
+            ta_th = np.asarray(ta_ds[f"{split}_thetas"], dtype=np.float32)
+            if ta_th.shape[1] == len(shape_idx) + 1:
+                ta_th = ta_th[:, shape_idx]
+
+            if len(tts) != len(ta_seqs):
+                raise AssertionError(
+                    f"[{m} {split}] length mismatch: {len(tts)} timetrees vs {len(ta_seqs)} Track A seqs"
+                )
+            if not np.all(tt_th[:, tau_idx] == 1.0):
+                raise AssertionError(
+                    f"[{m} {split}] expected unit timescale 1.0 at index {tau_idx}"
+                )
+            tt_shape_th = tt_th[:, shape_idx]
+            if not np.array_equal(tt_shape_th, ta_th):
+                diff_rows = np.where(np.any(tt_shape_th != ta_th, axis=1))[0]
+                first = int(diff_rows[0]) if len(diff_rows) > 0 else -1
+                raise AssertionError(
+                    f"[{m} {split}] theta mismatch on {len(diff_rows)}/{len(tts)} rows "
+                    f"(first idx={first}: timetree={tt_shape_th[first]} vs track_a={ta_th[first]})"
+                )
+            for i, (tt, seq) in enumerate(zip(tts, ta_seqs, strict=True)):
+                if tt.seq != seq:
+                    raise AssertionError(
+                        f"[{m} {split}] EventSequence mismatch at idx={i}"
+                    )
+            split_counts[f"n_{split}"] = len(tts)
+        verified[m] = split_counts
+    return verified
 
 
 def _timing_ckpt_paths(ckpt_dir: Path, model_name: str, n_ensemble: int) -> list[Path]:
@@ -253,53 +319,84 @@ def get_or_train_timetree_models(
     dec_layers: int = 2,
     n_ensemble: int = 1,
     train_timing_only: bool = False,
+    only_models: tuple[str, ...] | None = None,
+    shared_data_cache: Path | None = None,
+    data_seed: int | None = None,
+    data_model_stride: int = 100_000,
+    verify_track_a_cache: Path | None = None,
+    prepare_data_only: bool = False,
     n_workers: int,
     seed: int,
     device: torch.device,
 ) -> tuple[dict[str, TimetreeLM], dict[str, Any]]:
     ckpt_dir = out_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
-    data_cache = out_dir / f"timetree_data_{n_train}_{n_val}_s{seed}.pkl"
+    eff_data_seed = seed if data_seed is None else data_seed
+    data_cache = (
+        Path(shared_data_cache)
+        if shared_data_cache is not None
+        else out_dir / f"timetree_data_{n_train}_{n_val}_s{eff_data_seed}.pkl"
+    )
+    target_models = MODEL_NAMES if only_models is None else tuple(only_models)
 
     need_train = [
         m
-        for m in MODEL_NAMES
+        for m in target_models
         if any(not p.exists() for p in _timing_ckpt_paths(ckpt_dir, m, n_ensemble))
     ]
     datasets: dict[str, Any] = {}
-    if need_train:
+    if prepare_data_only or need_train:
         if data_cache.exists():
             print(f"[Data] Loading cached timetree training sets from {data_cache}")
-            with open(data_cache, "rb") as f:
-                datasets = pickle.load(f)
+            datasets = load_pickle_compat(data_cache)
         else:
             t0 = time.perf_counter()
             print(
                 f"[Data] Simulating {n_train} train + {n_val} val timetrees/model "
-                f"(n in [200, 500]) with {n_workers} workers..."
+                f"(n in [200, 500], data_seed={eff_data_seed}, stride={data_model_stride}) "
+                f"with {n_workers} workers..."
             )
             for idx, m in enumerate(MODEL_NAMES):
                 tm = time.perf_counter()
                 datasets[m] = simulate_timetree_split(
-                    m, n_train, n_val, seed=seed + 200_000 * idx, n_workers=n_workers
+                    m,
+                    n_train,
+                    n_val,
+                    seed=eff_data_seed + data_model_stride * idx,
+                    n_workers=n_workers,
                 )
                 print(
                     f"  {m:4s}: simulated {n_train + n_val} timetrees in {time.perf_counter() - tm:.1f}s"
                 )
+            data_cache.parent.mkdir(parents=True, exist_ok=True)
             with open(data_cache, "wb") as f:
                 pickle.dump(datasets, f)
             print(
                 f"[Data] Cached to {data_cache} (total {time.perf_counter() - t0:.1f}s)"
             )
+        if verify_track_a_cache is not None:
+            print(
+                f"[Data] Verifying bit-for-bit parity against Track A cache {verify_track_a_cache}..."
+            )
+            track_a_datasets = load_pickle_compat(verify_track_a_cache)
+            counts = verify_timetree_cache_matches_track_a(
+                datasets, track_a_datasets, models=MODEL_NAMES
+            )
+            print(f"[Data] Bit-for-bit Track A parity PASSED: {counts}")
+
+    if prepare_data_only:
+        return {}, {}
 
     joint_models: dict[str, TimetreeLM] = {}
     train_meta: dict[str, Any] = {}
 
     for idx, m in enumerate(MODEL_NAMES):
+        if m not in target_models:
+            continue
         spec = TIMETREE_SPECS[m]
         shape_model = (
             None
-            if train_timing_only
+            if (train_timing_only or only_models is not None)
             else _load_shape_model_or_ensemble(
                 track_a_dir, m, n_ensemble, device=device
             )
@@ -990,8 +1087,7 @@ def run_experiment_b2_multi_k(
             f"Multi-K dataset cache missing at {cache_path}; run Track A first."
         )
     print(f"\n=== Experiment B2: Full-Timetree Multi-K Pooling ({cache_path.name}) ===")
-    with open(cache_path, "rb") as f:
-        groups = pickle.load(f)
+    groups = load_pickle_compat(cache_path)
 
     all_nwks = [nwk for g in groups for nwk in g["newicks"]]
     all_tts = [newick_to_timetree(nwk, include_root_stem=True) for nwk in all_nwks]
@@ -1004,8 +1100,7 @@ def run_experiment_b2_multi_k(
     pd_cache_path = track_a_dir / "multi_k_phylodeep_live.pkl"
     if pd_cache_path.exists():
         print(f"  Loading cached PhyloDeep predictions from {pd_cache_path}")
-        with open(pd_cache_path, "rb") as f:
-            pd_live = pickle.load(f)
+        pd_live = load_pickle_compat(pd_cache_path)
     else:
         print(f"  Running live PhyloDeep on {len(all_nwks)} replicate trees...")
         t0 = time.perf_counter()
@@ -1461,6 +1556,49 @@ def main() -> None:
     parser.add_argument("--dec-layers", type=int, default=2)
     parser.add_argument("--n-ensemble", type=int, default=1)
     parser.add_argument("--train-timing-only", action="store_true")
+    parser.add_argument(
+        "--train-only-models",
+        type=str,
+        nargs="+",
+        default=None,
+        help="Train/cache timing ensembles for only the specified subset of models and exit before eval.",
+    )
+    parser.add_argument(
+        "--shared-data-cache",
+        type=str,
+        default=None,
+        help="Optional path to a shared full-Timetree dataset pickle shared with Track A.",
+    )
+    parser.add_argument(
+        "--data-seed",
+        type=int,
+        default=None,
+        help="Simulation seed decoupled from --seed (defaults to --seed; keeps TrainConfig.seed and B3 on --seed).",
+    )
+    parser.add_argument(
+        "--data-model-stride",
+        type=int,
+        default=100_000,
+        help="Per-model simulation seed offset (default 100_000 to match Track A).",
+    )
+    parser.add_argument(
+        "--verify-track-a-cache",
+        type=str,
+        default=None,
+        help="Optional path to a Track A train_data/timetree_data pickle; asserts bit-for-bit parity before training.",
+    )
+    parser.add_argument(
+        "--prepare-data-only",
+        action="store_true",
+        help="Simulate/load (and optionally verify) the timetree dataset cache, then exit before training.",
+    )
+    parser.add_argument(
+        "--skip-b1-b2",
+        "--eval-fast-only",
+        dest="skip_b1_b2",
+        action="store_true",
+        help="Train/load Track B and run only B0_bd_parity + B3_nested_fisher, writing track_b_summary.json.",
+    )
     parser.add_argument("--n-workers", type=int, default=min(8, os.cpu_count() or 4))
     parser.add_argument("--seed", type=int, default=2027)
     parser.add_argument(
@@ -1489,18 +1627,54 @@ def main() -> None:
         dec_layers=args.dec_layers,
         n_ensemble=args.n_ensemble,
         train_timing_only=args.train_timing_only,
+        only_models=tuple(args.train_only_models) if args.train_only_models else None,
+        shared_data_cache=Path(args.shared_data_cache)
+        if args.shared_data_cache
+        else None,
+        data_seed=args.data_seed,
+        data_model_stride=args.data_model_stride,
+        verify_track_a_cache=Path(args.verify_track_a_cache)
+        if args.verify_track_a_cache
+        else None,
+        prepare_data_only=args.prepare_data_only,
         n_workers=args.n_workers,
         seed=args.seed,
         device=device,
     )
-    if args.train_timing_only:
+    if args.prepare_data_only:
         print(
-            f"[Track B] --train-timing-only finished in {time.perf_counter() - t_start:.1f}s."
+            f"[Track B] --prepare-data-only finished in {time.perf_counter() - t_start:.1f}s."
         )
+        return
+    if args.train_timing_only or args.train_only_models:
+        tag = (
+            f"--train-only-models {args.train_only_models}"
+            if args.train_only_models
+            else "--train-timing-only"
+        )
+        print(f"[Track B] {tag} finished in {time.perf_counter() - t_start:.1f}s.")
         return
 
     use_adaptive = not args.legacy_fixed_grid
     b0_res, b0_cache = run_experiment_b0_bd_parity(joint_models["BD"])
+    if args.skip_b1_b2:
+        b3_res = run_experiment_b3_nested_fisher(
+            joint_models, n_trees=40, seed=args.seed + 99
+        )
+        full_summary = {
+            "config": vars(args),
+            "training": train_meta,
+            "B0_bd_parity": b0_res,
+            "B3_nested_fisher": b3_res,
+            "total_elapsed_seconds": time.perf_counter() - t_start,
+        }
+        summary_path = out_dir / "track_b_summary.json"
+        summary_path.write_text(json.dumps(full_summary, indent=2))
+        print(
+            f"\n[Track B] Fast eval (B0 + B3) complete in {full_summary['total_elapsed_seconds']:.1f}s -> {summary_path}"
+        )
+        return
+
     b1_res, _ = run_experiment_b1_fig3(
         joint_models,
         track_a_dir / "track_a_summary.json",
