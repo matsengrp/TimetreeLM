@@ -87,7 +87,7 @@ DEFAULT_STAGE_COUNTS: dict[str, dict[str, tuple[int, int, int]]] = {
 #   - Stage 0 (dense): 24 coarse + 12 GL so even ultra-narrow K=20 peaks between coarse
 #     nodes are integrated accurately when sizing the active eta box.
 #   - Stage 1 (local): 16 zoomed coarse + 12 GL to fit the defensive Student-t5 proposal.
-#   - Stage 2 (final): 16 zoomed coarse + 20 GL for sub-millinat evidence & exact quantiles.
+#   - Stage 2 (final): 16 zoomed coarse + 16 GL for sub-millinat evidence & exact quantiles.
 DEFAULT_STAGE_TAU_SCHEDULE: tuple[tuple[int, int], tuple[int, int], tuple[int, int]] = (
     (24, 12),
     (16, 12),
@@ -821,11 +821,12 @@ def refine_viral_group_posterior(
 ) -> dict[str, Any]:
     """3-stage adaptive refinement (dense -> local -> final) for a viral tree or group.
 
-    Stages 0 and 1 run scrambled Sobol boxes (with coarse-only log-tau scans when supported)
-    to locate the active eta box and zoomed tau bracket. Stage 2 (final) evaluates full
-    adaptive Gauss-Legendre tau quadrature using uniform Sobol in d=1 and a defensive
-    Student-t5 + uniform-box stratified importance proposal in d>=2 (strictly unbiased for
-    log Z with bounded weights and high ESS on curved ridges such as BDSS).
+    Stages 0 and 1 run scrambled Sobol boxes (with 12-node adaptive Gauss-Legendre
+    quadrature by default, or coarse-only scans when tau_grid=0) to locate the active
+    eta box and zoomed tau bracket. Stage 2 (final) evaluates 16-node adaptive
+    Gauss-Legendre tau quadrature using a defensive Student-t5 + uniform-box stratified
+    importance proposal for all d>=1 (strictly unbiased for log Z with bounded weights
+    and high ESS on curved ridges such as BDSS).
     """
     import inspect
 

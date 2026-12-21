@@ -619,7 +619,7 @@ def main() -> None:
     )
     parser.add_argument("--model", choices=MODEL_NAMES, default="BD")
     parser.add_argument("--track-a-dir", type=Path, default=Path("results/phylodeep_track_a_sable"))
-    parser.add_argument("--track-b-dir", type=Path, default=Path("results/phylodeep_track_b_sable"))
+    parser.add_argument("--track-b-dir", type=Path, default=Path("results/phylodeep_track_b_sable_shared30k"))
     parser.add_argument("--cache-dir", type=Path, default=Path("results/track_b_refined"))
     parser.add_argument("--old-summary", type=Path, default=None)
     parser.add_argument("--out-summary", type=Path, default=Path("results/track_b_refined/track_b_summary.json"))
