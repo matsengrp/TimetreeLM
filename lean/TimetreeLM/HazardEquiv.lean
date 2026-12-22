@@ -2,10 +2,10 @@ import TimetreeLM.NonTrivial
 import TimetreeLM.Neutral
 
 /-!
-# Discrete Hazard Telescoping and Exact Distributional Equivalence (Lemma S3 & Theorem S2)
+# Discrete Hazard Telescoping and Exact Distributional Equivalence (Lemma S4 & Theorem S2)
 
-This file formalizes **Lemma S3** (`main.tex` L839-856) and **Theorem S2** (`main.tex` L858-884):
-- **Lemma S3** (on any nonempty finite set `A : Finset ℕ` and on `Fin κ` for `κ ≥ 1`):
+This file formalizes **Lemma S4** (`lem:supp_hazard`) and **Theorem S2** (`thm:supp_likelihood_equiv`):
+- **Lemma S4** (on any nonempty finite set `A : Finset ℕ` and on `Fin κ` for `κ ≥ 1`):
   - `lemma_S3_set_forward` / `lemma_S3_hazard_forward`: Exact telescoping of discrete hazards
     `h_u = q(j_u) / S_u` (with arbitrary convention `c_u` on zero tails `S_u = 0`) to recover
     `q(j_k)` for all `k`, including the `k = κ` boundary and zero-tail edge cases.
@@ -28,7 +28,7 @@ namespace TimetreeLM
 
 open scoped Classical
 
-/-! ### Lemma S3: Discrete Hazard Telescoping (Finset and `Fin κ` forms) -/
+/-! ### Lemma S4: Discrete Hazard Telescoping (Finset and `Fin κ` forms) -/
 
 /-- Tail sum `S_j = ∑_{j' ∈ A, j' ≥ j} q(j')` on a finite set `A : Finset ℕ`. -/
 def tailSumSet (A : Finset ℕ) (q : ℕ → ℝ) (j : ℕ) : ℝ :=
@@ -43,7 +43,7 @@ noncomputable def hazardSet (A : Finset ℕ) (q c : ℕ → ℝ) (j : ℕ) : ℝ
 noncomputable def pmfFromHazardSet (A : Finset ℕ) (h : ℕ → ℝ) (k : ℕ) : ℝ :=
   (∏ u ∈ A.filter (fun u => u < k), (1 - h u)) * (if ∃ j' ∈ A, k < j' then h k else 1)
 
-/-- **Lemma S3(1) on `Finset ℕ`**: For any nonempty `A : Finset ℕ`, any PMF `q` on `A`,
+/-- **Lemma S4(1) on `Finset ℕ`**: For any nonempty `A : Finset ℕ`, any PMF `q` on `A`,
 and any zero-tail convention `c`, discrete hazard telescoping recovers `q(k)` identically
 for every `k ∈ A` (including `k = max A` and zero-tail cases). -/
 theorem lemma_S3_set_forward :
@@ -205,7 +205,7 @@ theorem lemma_S3_set_forward :
         rw [hempty, Finset.prod_empty, ite_eq_right_iff.mpr (fun h => absurd h hnotex), mul_one,
           hq_sum]
 
-/-- **Lemma S3(2) on `Finset ℕ`**: Any discrete hazards `h_u ∈ [0, 1]` on `A \ {max A}` define
+/-- **Lemma S4(2) on `Finset ℕ`**: Any discrete hazards `h_u ∈ [0, 1]` on `A \ {max A}` define
 a normalized PMF `q = pmfFromHazardSet A h` on `A`, with exact tail sums
 `tailSumSet A q r = ∏_{u ∈ A, u < r} (1 - h u)` for all `r ∈ A`, and `q(u) / S_u = h_u`
 whenever `S_u > 0` and `u < max A`. -/
@@ -376,7 +376,7 @@ theorem lemma_S3_set_converse :
           rw [Finset.mem_singleton.mp hj'] at hlt
           omega
 
-/-- **Lemma S3(1) on `Fin κ`** (`main.tex` Eq. `eq:supp_hazard`, L843-848):
+/-- **Lemma S4(1) on `Fin κ`** (Eq. `eq:supp_hazard`):
 For any `κ ≥ 1`, any PMF `q : Fin κ → ℝ`, and arbitrary zero-tail convention `c : Fin κ → ℝ`,
 defining `S_u = ∑_{v ≥ u} q(v)` and `h_u = q(u) / S_u` when `S_u > 0` (and `c(u)` when `S_u = 0`),
 we have for every `k : Fin κ` (including `k = κ - 1` and zero-tail cases):
@@ -448,7 +448,7 @@ theorem lemma_S3_hazard_forward {κ : ℕ} (hκ : 1 ≤ κ) (q c : Fin κ → �
   rw [hprod_eq, hhaz_eq k]
   simp only [hex_iff]
 
-/-- **Lemma S3(2) on `Fin κ`** (`main.tex` L849-850):
+/-- **Lemma S4(2) on `Fin κ`** (`lem:supp_hazard`):
 Any hazards `h : Fin κ → ℝ` with `h u ∈ [0, 1]` for `u + 1 < κ` define a normalized PMF `q`
 with tail sums `S_r = ∏_{u < r} (1 - h_u)` and `q(u) / S_u = h_u` whenever `S_u > 0`. -/
 theorem lemma_S3_hazard_converse {κ : ℕ} (hκ : 1 ≤ κ) (h : Fin κ → ℝ)
@@ -543,7 +543,7 @@ noncomputable def nonTrivialOffCols {r : Regime} {n : ℕ} (F : FMatrix r n) (i 
   (Finset.range i).filter (fun j => IsNonTrivialOff F i j)
 
 /-- Per-cell probability factor `P(F_{i,j} | F_{<(i,j)})`:
-`p F i j` if `F_{i,j} = L_F(i,j)` and `1 - p F i j` otherwise (`main.tex` L873). -/
+`p F i j` if `F_{i,j} = L_F(i,j)` and `1 - p F i j` otherwise (`thm:supp_likelihood_equiv`). -/
 noncomputable def cellProb {r : Regime} {n : ℕ} (p : FMatrix r n → ℕ → ℕ → ℝ)
     (F : FMatrix r n) (i j : ℕ) : ℝ :=
   if j < i then
@@ -750,7 +750,7 @@ lemma off_row_prod_eq_pmfFromHazard {r : Regime} {n : ℕ} (hn : 2 ≤ n)
       ite_eq_right_iff.mpr (fun h => absurd h hu_notL)]
 
 /-- Cell-level lower-value probabilities `p_{i, j}` induced by an event-level model `(q, r_ev)`
-via discrete hazard telescoping (`main.tex` Eq. `eq:main_hazard`, L864-866), with arbitrary
+via discrete hazard telescoping (Eq. `eq:main_hazard`), with arbitrary
 zero-tail convention `c`. -/
 noncomputable def cellProbsFromEvent {r : Regime} {n : ℕ} (hn : 2 ≤ n)
     (q : ℕ → (ℕ → ℕ) → (ℕ → ℤ) → ℕ → ℝ)
@@ -936,7 +936,7 @@ lemma stepProb_eq_next_prefixProb {r : Regime} {n : ℕ} (hn : 2 ≤ n)
     exact ⟨fun u hu1 hu2 => hpref u hu1 (by omega), (hpref i hi1 (by omega)).1,
       (hpref i hi1 (by omega)).2⟩
 
-/-- **Theorem S2 (exact factorization of any distribution `P` on `F_n`)** (`main.tex` L860-873):
+/-- **Theorem S2 (exact factorization of any distribution `P` on `F_n`)** (`thm:supp_likelihood_equiv`):
 Every probability distribution `P` on `FMatrix r n` (`0 ≤ P F`, `∑ F, P F = 1`) admits the
 event-level factorization `(condQ hn P, condR hn P)` AND the hazard-telescoped cell-level
 factorization `cellProbsFromEvent hn (condQ hn P) (condR hn P) c` (for any zero-tail convention
@@ -1125,7 +1125,7 @@ private lemma exists_max_parent_matrix {r : Regime} {n : ℕ} (hn : 2 ≤ n)
   · rw [Phi_Psi hn s']
     exact ha
 
-/-- **Theorem S2 (converse direction: cell-level → event-level)** (`main.tex` L874, L883):
+/-- **Theorem S2 (converse direction: cell-level → event-level)** (`thm:supp_likelihood_equiv`):
 Any causal cell-level model `p : FMatrix r n → ℕ → ℕ → ℝ` assigning probabilities
 `p F i j ∈ [0, 1]` on `N(F)` depending only on `F_{<(i, j)}` induces an event-level
 factorization `(q, r_ev)` (where `q` is a normalized PMF on `A_i` depending only on `s_{<i}`,

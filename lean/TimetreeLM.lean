@@ -43,7 +43,7 @@ theorem EventSeq.het_diagXY_invariants {n : ℕ} (hn : 2 ≤ n) (s : EventSeq .h
   have ⟨hN_lo, hN_hi⟩ := s.het_totalLineages_bounds hn hi
   refine ⟨hxy.1, hxy.2, by omega, by omega⟩
 
-/-- **Lemma S4(2) on `EventSeq .het n`**: At any interior step `1 ≤ i < 2n - 2` where both
+/-- **Lemma S1(1) odds ratio on `EventSeq .het n`**: At any interior step `1 ≤ i < 2n - 2` where both
 `-1` and `+1` are admissible (`|E_i^diag(N_{i-1})| = 2`), the ballot transition ratio satisfies
 Eq. `eq:ballot_ratio`. -/
 theorem EventSeq.het_ballot_ratio {n : ℕ} (hn : 2 ≤ n) (s : EventSeq .het n)
@@ -67,7 +67,30 @@ theorem EventSeq.het_ballot_ratio {n : ℕ} (hn : 2 ≤ n) (s : EventSeq .het n)
       (totalLineages s.e (i - 1)).toNat - 1 := by omega
   exact (Bal_ratio_sample_div_branch hn hN_lo hN_hi hsum' hdiff' hyx).2.2
 
-/-- **Lemma S4(3) on `EventSeq .het n`**: For every valid heterochronous event sequence
+/-- **Lemma S1(1) transition probability on `EventSeq .het n`**: At any interior step `1 ≤ i < 2n - 2`
+where both `-1` and `+1` are admissible (`|E_i^diag(N_{i-1})| = 2`), the sampling transition
+probability simplifies to `((x - y) * (n - y)) / ((x - y + 1) * (2n - 2 - x - y))`. -/
+theorem EventSeq.het_ballot_transition_prob {n : ℕ} (hn : 2 ≤ n) (s : EventSeq .het n)
+    {i : ℕ} (hi1 : 1 ≤ i) (hi2 : i < size .het n)
+    (hadm_neg : AdmissibleDiag .het (size .het n) i (totalLineages s.e (i - 1)) (-1))
+    (hadm_pos : AdmissibleDiag .het (size .het n) i (totalLineages s.e (i - 1)) 1) :
+    let x := diagX s.e (i - 1)
+    let y := diagY s.e (i - 1)
+    (Bal n x (y + 1) : ℝ) / (Bal n x y : ℝ) =
+      (((x - y : ℕ) : ℝ) * ((n - y : ℕ) : ℝ)) /
+        (((x - y + 1 : ℕ) : ℝ) * ((2 * n - 2 - x - y : ℕ) : ℝ)) := by
+  have hm : size .het n = 2 * n - 2 := rfl
+  have ⟨hsum, hdiff, hyx, _⟩ := s.het_diagXY_invariants hn (i := i - 1) (by omega)
+  simp only [AdmissibleDiag, hm] at hadm_neg hadm_pos
+  have hN_pos := s.totalLineages_pos (i := i - 1) (by omega)
+  have hN_lo : 2 ≤ (totalLineages s.e (i - 1)).toNat := by omega
+  have hN_hi : (totalLineages s.e (i - 1)).toNat ≤ 2 * n - 3 - i := by omega
+  have hsum' : diagX s.e (i - 1) + diagY s.e (i - 1) = i := by omega
+  have hdiff' : diagX s.e (i - 1) - diagY s.e (i - 1) =
+      (totalLineages s.e (i - 1)).toNat - 1 := by omega
+  exact Bal_transition_prob hn hN_lo hN_hi hsum' hdiff' hyx
+
+/-- **Lemma S1(2) on `EventSeq .het n`**: For every valid heterochronous event sequence
 `s : EventSeq .het n` (`n ≥ 2`), the product of ballot diagonal transition probabilities
 telescopes identically to `1 / C_{n - 1}`. -/
 theorem EventSeq.het_ballot_telescoping {n : ℕ} (hn : 2 ≤ n) (s : EventSeq .het n) :
