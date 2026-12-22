@@ -5,8 +5,8 @@ import Mathlib.Data.Nat.Factorial.Basic
 /-!
 # Exact Neutral Zero-Initialization (Corollary 1 & Theorem 1 Discrete Identities)
 
-This file formalizes **Corollary 1** (`main.tex` L558-562) and the exact discrete algebraic
-identities in the proof of **Theorem 1** (`main.tex` L889-897):
+This file formalizes **Corollary 1** (`cor:zero_init_main`) and the exact discrete algebraic
+identities in the proof of **Theorem 1** (`thm:neutral_main`):
 - `zero_init_softmax`: Parent logits `ℓ_{i, j} = log D_{i-1, j} + 0` on `A_i` produce
   `q^neut(a_i = j | s_{<i}) = D_{i-1, j} / N_{i-1}` identically for every `n ≥ 2` and step `i`.
 - `qNeut_sum_one`: `q^neut(· | s_{<i})` is a normalized probability mass function on `A_i`.
@@ -19,7 +19,7 @@ identities in the proof of **Theorem 1** (`main.tex` L889-897):
   with `p(e) > 0`, zero-initialization yields the universal fixed-diagonal conditional law
   `p(s | e) = 2^{n - 1} / ∏_{i=1}^{2n-3} N_{i-1}`.
 - `het_denom_eq_coalescent_prod`: Exact up-down lattice-path pairing identity
-  `∏_{i=1}^{m-1} N_{i-1} = ∏_{0 ≤ i < m, i = 0 ∨ e_i = +1} N_i (N_i - 1)` (`main.tex` L894).
+  `∏_{i=1}^{m-1} N_{i-1} = ∏_{0 ≤ i < m, i = 0 ∨ e_i = +1} N_i (N_i - 1)`.
 -/
 
 namespace TimetreeLM
@@ -127,7 +127,7 @@ lemma openLineages_eq_zero_of_sample {r : Regime} {n : ℕ} (s : EventSeq r n)
         simp only [openLineages, hle, ↓reduceIte] at hge ⊢
         split_ifs at hge ⊢ <;> omega
 
-/-- Unified numerator invariant (`main.tex` L889 & L893): for every step `k < size r n`,
+/-- Unified numerator invariant (Theorem 1 proof): for every step `k < size r n`,
 `∏_{i=1}^k D_{i-1, a_i} = 2 ^ |chosenBranchNodes s k|`. -/
 theorem prod_openLineages_eq_two_pow {r : Regime} {n : ℕ} (s : EventSeq r n)
     {k : ℕ} (hk : k < size r n) :
@@ -417,7 +417,7 @@ theorem neutral_prod_het {n : ℕ} (hn : 2 ≤ n) (s : EventSeq .het n) :
     exact_mod_cast hnum_z
   rw [hnum]
 
-/-- **Corollary 1 (heterochronous fixed-diagonal conditional law)** (`main.tex` L561-562):
+/-- **Corollary 1 (heterochronous fixed-diagonal conditional law)** (`cor:zero_init_main`):
 If the diagonal transition probabilities `r(i, e, e_i)` depend only on the diagonal sequence `e`
 and assign positive probability `p_diag(e) = ∏_{i=1}^{m-1} r(i, e, e_i) > 0`, then the
 zero-initialized joint distribution `p(s) = (∏ q^neut) * p_diag(e)` satisfies
@@ -434,7 +434,7 @@ theorem cor_zero_init_het_cond {n : ℕ} (hn : 2 ≤ n) (s : EventSeq .het n)
   simp only [p_joint, mul_div_cancel_right₀ _ hne]
   exact neutral_prod_het hn s
 
-/-- **Up-down pairing denominator identity** (`main.tex` L894):
+/-- **Up-down pairing denominator identity** (Theorem 1 proof):
 For every `s : EventSeq .het n` (`n ≥ 2`),
 `∏_{i=1}^{m-1} N_{i-1} = ∏_{0 ≤ i < m, i = 0 ∨ e_i = +1} N_i (N_i - 1)`. -/
 theorem het_denom_eq_coalescent_prod {n : ℕ} (hn : 2 ≤ n) (s : EventSeq .het n) :

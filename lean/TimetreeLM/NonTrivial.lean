@@ -4,17 +4,17 @@ import Mathlib.Data.Fintype.Pi
 import Mathlib.Data.Fintype.Prod
 
 /-!
-# Active-Parent Characterization of Non-Trivial Entries (Lemma S2)
+# Active-Parent Characterization of Non-Trivial Entries (Lemma S3)
 
-This file formalizes **Lemma S2** (`main.tex` L820-835) together with:
+This file formalizes **Lemma S3** (`lem:supp_nontrivial`) together with:
 - Strict lexicographic prefix agreement `AgreesBefore` on lower-triangular indices and the
   non-trivial entry predicates `IsNonTrivial` (`N(F)`) and `IsNonTrivialOff` (`N_{off, i}(F)`).
 - Prefix extension lemmas (`extend_with_parent` and `extend_with_diag`) proving every valid
   prefix of an event sequence extends to a full valid sequence in `S_n`.
-- **Lemma S2(1)** (`lemma_S2_nontrivial_off`, `lemma_S2_off_bounds`): Exact active-parent
+- **Lemma S3(1)** (`lemma_S2_nontrivial_off`, `lemma_S2_off_bounds`): Exact active-parent
   characterization `(i, j) ∈ N_{off, i}(F) ↔ j ∈ A_i ∧ j ≤ a_i ∧ j < max A_i`, together with
   `L_F(i, j) = F_{i-1, j} - 1 < F_{i-1, j} = U_F(i, j)` and `F_{i, j} = L_F(i, j) ↔ j = a_i`.
-- **Lemma S2(2)** (`lemma_S2_nontrivial_diag_iso`, `lemma_S2_nontrivial_diag_het`): Triviality
+- **Lemma S3(2)** (`lemma_S2_nontrivial_diag_iso`, `lemma_S2_nontrivial_diag_het`): Triviality
   of all diagonal entries in `F_n^iso`, triviality of `(0,0)`, `(m-2,m-2)`, `(m-1,m-1)` in
   `F_n^het`, and exact characterization `2 ≤ F_{i-1,i-1} ≤ m - i - 1` for `1 ≤ i ≤ m - 3`.
 - Finiteness (`Fintype (FMatrix r n)`) used in Theorem S2.
@@ -44,12 +44,12 @@ lemma agreesBefore_trans {r : Regime} {n : ℕ} {F₁ F₂ F₃ : FMatrix r n} {
     (h₁ : AgreesBefore F₁ F₂ i j) (h₂ : AgreesBefore F₂ F₃ i j) : AgreesBefore F₁ F₃ i j :=
   fun i' j' hi' hj' hlex => (h₂ i' j' hi' hj' hlex).trans (h₁ i' j' hi' hj' hlex)
 
-/-- Entry `(i, j)` belongs to `N(F)` (`main.tex` L777): some valid `F' ∈ F_n` agrees with `F`
+/-- Entry `(i, j)` belongs to `N(F)` (Supplementary Section S5): some valid `F' ∈ F_n` agrees with `F`
 on all entries preceding `(i, j)` and differs from `F` at `(i, j)`. -/
 def IsNonTrivial {r : Regime} {n : ℕ} (F : FMatrix r n) (i j : ℕ) : Prop :=
   i < size r n ∧ j ≤ i ∧ ∃ F' : FMatrix r n, AgreesBefore F F' i j ∧ F'.val i j ≠ F.val i j
 
-/-- Off-diagonal non-trivial entries `N_{off, i}(F)` (`main.tex` L778). -/
+/-- Off-diagonal non-trivial entries `N_{off, i}(F)` (Supplementary Section S5). -/
 def IsNonTrivialOff {r : Regime} {n : ℕ} (F : FMatrix r n) (i j : ℕ) : Prop :=
   j < i ∧ IsNonTrivial F i j
 
@@ -419,9 +419,9 @@ lemma agreesBefore_diag_iff {r : Regime} {n : ℕ} (hn : 2 ≤ n)
       rw [hprev, ha_eq] at h2
       omega
 
-/-! ### Lemma S2: Active-Parent Characterization of Non-Trivial Entries -/
+/-! ### Lemma S3: Active-Parent Characterization of Non-Trivial Entries -/
 
-/-- **Lemma S2(1) characterization** (`main.tex` L824):
+/-- **Lemma S3(1) characterization** (`lem:supp_nontrivial`):
 For `1 ≤ i < m` and `0 ≤ j < i`, `(i, j) ∈ N_{off, i}(F)` if and only if
 `j ∈ A_i`, `j ≤ a_i`, and `j < max A_i` (written `∃ j' ∈ A_i, j < j'`). -/
 theorem lemma_S2_nontrivial_off {r : Regime} {n : ℕ} (hn : 2 ≤ n) (F : FMatrix r n)
@@ -532,7 +532,7 @@ theorem lemma_S2_nontrivial_off {r : Regime} {n : ℕ} (hn : 2 ≤ n) (F : FMatr
         simp only [show ¬(s.a i ≤ j) by omega, le_refl, ↓reduceIte] at h1' h2'
         omega
 
-/-- **Lemma S2(1) bounds** (`main.tex` L825):
+/-- **Lemma S3(1) bounds** (`lem:supp_nontrivial`):
 Whenever `(i, j) ∈ N_{off, i}(F)`, we have `L_F(i, j) = F_{i-1, j} - 1 < F_{i-1, j} = U_F(i, j)`
 and `F_{i, j} = L_F(i, j) ↔ j = a_i`. -/
 theorem lemma_S2_off_bounds {r : Regime} {n : ℕ} (hn : 2 ≤ n) (F : FMatrix r n)
@@ -581,7 +581,7 @@ theorem lemma_S2_off_bounds {r : Regime} {n : ℕ} (hn : 2 ≤ n) (F : FMatrix r
     simp only [hnot, ↓reduceIte] at hdrop
     exact iff_of_false (by omega) hjeq
 
-/-- **Lemma S2(2) isochronous**: Every diagonal entry is trivial in `F_n^iso`. -/
+/-- **Lemma S3(2) isochronous**: Every diagonal entry is trivial in `F_n^iso`. -/
 theorem lemma_S2_nontrivial_diag_iso {n : ℕ} (F : FMatrix .iso n) (i : ℕ) :
     ¬ IsNonTrivial F i i := by
   rintro ⟨hi, _, F', _, hne⟩
@@ -589,7 +589,7 @@ theorem lemma_S2_nontrivial_diag_iso {n : ℕ} (F : FMatrix .iso n) (i : ℕ) :
   have h2 := F'.diag_cond i hi
   omega
 
-/-- **Lemma S2(2) heterochronous boundary**: `(0, 0)`, `(m - 2, m - 2)`, and `(m - 1, m - 1)` are
+/-- **Lemma S3(2) heterochronous boundary**: `(0, 0)`, `(m - 2, m - 2)`, and `(m - 1, m - 1)` are
 always trivial in `F_n^het` (`n ≥ 2`). -/
 theorem lemma_S2_nontrivial_diag_het_boundary {n : ℕ} (hn : 2 ≤ n) (F : FMatrix .het n) :
     ¬ IsNonTrivial F 0 0 ∧
@@ -607,7 +607,7 @@ theorem lemma_S2_nontrivial_diag_het_boundary {n : ℕ} (hn : 2 ≤ n) (F : FMat
     have h2 := F'.diag_cond.2.2
     omega
 
-/-- **Lemma S2(2) heterochronous interior** (`main.tex` L827):
+/-- **Lemma S3(2) heterochronous interior** (`lem:supp_nontrivial`):
 For `1 ≤ i` with `i + 3 ≤ m` (`m = 2n - 2`), `(i, i) ∈ N(F)` if and only if
 `2 ≤ F_{i-1, i-1} ≤ m - i - 1` (equivalently both `-1` and `+1` are admissible),
 with `F_{i, i} = L_F(i, i) ↔ e_i = -1`. -/

@@ -4,17 +4,17 @@ import Mathlib.Algebra.BigOperators.Group.Finset.Basic
 import Mathlib.Tactic
 
 /-!
-# Open-Lineage Dynamics and Event-Rank Bijection (Definition 1, Lemma S1, Theorem S1)
+# Open-Lineage Dynamics and Event-Rank Bijection (Definition 1, Lemma S2, Theorem S1)
 
 This file formalizes:
-- **Definition 1** (`main.tex` L516-533): Valid event sequences `EventSeq r n` (`S_n^iso` and
+- **Definition 1** (`def:S_n_main`): Valid event sequences `EventSeq r n` (`S_n^iso` and
   `S_n^het`), admissible diagonal increments `AdmissibleDiag`, open-lineage counts `openLineages`
   (`D_{i,j}`), extant lineage counts `totalLineages` (`N_i`), and active parents `activeParents`
   (`A_i`).
-- **Background Theorem S1** (`main.tex` L767-775): Valid `F`-matrices `FMatrix r n` (`F_n^iso` and
+- **Background Theorem S1** (`thm:supp_bg`): Valid `F`-matrices `FMatrix r n` (`F_n^iso` and
   `F_n^het`) with off-diagonal bounds `L_off`, `U_off` and diagonal bounds `L_diag`, `U_diag`.
-- **Lemma S1** (`main.tex` L780-805): Open-lineage dynamics for every `F : FMatrix r n`.
-- **Theorem S1** (`main.tex` L807-818): Explicit two-sided inverse maps
+- **Lemma S2** (`lem:supp_dynamics`): Open-lineage dynamics for every `F : FMatrix r n`.
+- **Theorem S1** (`thm:supp_bijection`): Explicit two-sided inverse maps
   `Phi : FMatrix r n → EventSeq r n` and `Psi : EventSeq r n → FMatrix r n`, packaged as
   `eventRankEquiv : FMatrix r n ≃ EventSeq r n`.
 -/
@@ -44,7 +44,7 @@ lemma size_het_even (n : ℕ) : size .het n % 2 = 0 := by
 
 /-! ### Definition 1: Valid Event Sequences `S_n` -/
 
-/-- Admissible diagonal increments `E_i^diag(N)` (`main.tex` Eq. `eq:def_Ediag_main`, L521-525). -/
+/-- Admissible diagonal increments `E_i(N_{i-1})` (`def:S_n_main`). -/
 def AdmissibleDiag (r : Regime) (m i : ℕ) (N e : ℤ) : Prop :=
   match r with
   | .iso => e = 1
@@ -293,31 +293,31 @@ lemma getF_neg_right (F : ℕ → ℕ → ℕ) (i : ℤ) : getF F i (-1) = 0 := 
 lemma getF_neg_left (F : ℕ → ℕ → ℕ) (j : ℤ) : getF F (-1) j = 0 := by
   simp [getF]
 
-/-- Off-diagonal lower bound `L_F(i, j)` (`main.tex` Eq. `eq:supp_L_off`, L762). -/
+/-- Off-diagonal lower bound `L_F(i, j)` (Eq. `eq:supp_L_off`). -/
 def L_off (F : ℕ → ℕ → ℕ) (i j : ℕ) : ℤ :=
   max (getF F i ((j : ℤ) - 1))
     (max (getF F ((i : ℤ) - 1) j - 1)
          (getF F i ((j : ℤ) - 1) + getF F ((i : ℤ) - 1) j -
            getF F ((i : ℤ) - 1) ((j : ℤ) - 1) - 1))
 
-/-- Off-diagonal upper bound `U_F(i, j)` (`main.tex` Eq. `eq:supp_U_off`, L763). -/
+/-- Off-diagonal upper bound `U_F(i, j)` (Eq. `eq:supp_U_off`). -/
 def U_off (F : ℕ → ℕ → ℕ) (i j : ℕ) : ℤ :=
   min (getF F ((i : ℤ) - 1) j)
       (getF F i ((j : ℤ) - 1) + getF F ((i : ℤ) - 1) j -
         getF F ((i : ℤ) - 1) ((j : ℤ) - 1))
 
-/-- Diagonal bounds `L_F(i, i)` and `U_F(i, i)` (`main.tex` Eq. `eq:supp_LU_diag`, L764). -/
+/-- Diagonal bounds `L_F(i, i)` and `U_F(i, i)` (Eq. `eq:supp_LU_diag`). -/
 def L_diag (F : ℕ → ℕ → ℕ) (i : ℕ) : ℤ :=
   getF F ((i : ℤ) - 1) ((i : ℤ) - 1) - 1
 
 def U_diag (F : ℕ → ℕ → ℕ) (i : ℕ) : ℤ :=
   getF F ((i : ℤ) - 1) ((i : ℤ) - 1) + 1
 
-/-- Column difference `D_{i, j} := F_{i, j} - F_{i, j - 1}` (`main.tex` L778). -/
+/-- Column difference `D_{i, j} := F_{i, j} - F_{i, j - 1}` (Supplementary Section S5). -/
 def colDiff (F : ℕ → ℕ → ℕ) (i j : ℕ) : ℤ :=
   getF F i j - getF F i ((j : ℤ) - 1)
 
-/-- Row drop `Δ_{i, j} := F_{i - 1, j} - F_{i, j}` (`main.tex` L799), with `Δ_{i, -1} = 0`. -/
+/-- Row drop `Δ_{i, j} := F_{i - 1, j} - F_{i, j}` (`lem:supp_dynamics`), with `Δ_{i, -1} = 0`. -/
 def rowDrop (F : ℕ → ℕ → ℕ) (i : ℕ) (j : ℤ) : ℤ :=
   getF F ((i : ℤ) - 1) j - getF F i j
 
@@ -357,7 +357,7 @@ lemma colDiff_sub_eq_rowDrop_diff (F : ℕ → ℕ → ℕ) (i j : ℕ) (hi : 1 
   rw [hi_eq]
   ring
 
-/-- **Background Theorem S1** (`main.tex` L767-775): Characterization of valid `F`-matrices
+/-- **Background Theorem S1** (`thm:supp_bg`): Characterization of valid `F`-matrices
 `F_n` (`F_n^iso` or `F_n^het`). -/
 structure FMatrix (r : Regime) (n : ℕ) where
   val : ℕ → ℕ → ℕ
@@ -387,7 +387,7 @@ lemma FMatrix.ext {r : Regime} {n : ℕ} {F₁ F₂ : FMatrix r n}
   · have hout : size r n ≤ i ∨ i < j := by omega
     rw [hz₁ i j hout, hz₂ i j hout]
 
-/-! ### Lemma S1: Open-Lineage Dynamics -/
+/-! ### Lemma S2: Open-Lineage Dynamics -/
 
 lemma FMatrix.val_zero_zero {r : Regime} {n : ℕ} (hn : 2 ≤ n) (F : FMatrix r n) :
     F.val 0 0 = 2 := by
@@ -432,7 +432,7 @@ lemma FMatrix.het_diag_le {n : ℕ} (hn : 2 ≤ n) (F : FMatrix .het n)
       rw [heq] at hstep
       omega
 
-/-- **Lemma S1(3) diagonal part**: Diagonal increments `e_i = F_{i,i} - F_{i-1,i-1}` satisfy
+/-- **Lemma S2(3) diagonal part**: Diagonal increments `e_i = F_{i,i} - F_{i-1,i-1}` satisfy
 `AdmissibleDiag`, and in `F_n^het`, `1 ≤ F_{i,i} ≤ m - i`, `F_{i,i} ≡ i (mod 2)`,
 `F_{m-2, m-2} = 2`, and `e_{m-1} = -1`. -/
 theorem FMatrix.diag_step_admissible {r : Regime} {n : ℕ} (hn : 2 ≤ n) (F : FMatrix r n)
@@ -467,7 +467,7 @@ theorem FMatrix.het_penultimate_and_last {n : ℕ} (hn : 2 ≤ n) (F : FMatrix .
   have h1 : F.val (size .het n - 1) (size .het n - 1) = 1 := F.diag_cond.2.2
   exact ⟨h2, by omega⟩
 
-/-- Helper lemma for a single row transition `i - 1 → i` in Lemma S1. -/
+/-- Helper lemma for a single row transition `i - 1 → i` in Lemma S2. -/
 private lemma rowDrop_step_properties {r : Regime} {n : ℕ} (F : FMatrix r n)
     {i : ℕ} (hi1 : 1 ≤ i) (hi2 : i < size r n)
     (hD_nonneg : ∀ j ≤ i - 1, 0 ≤ colDiff F.val (i - 1) j) :
@@ -594,7 +594,7 @@ private lemma rowDrop_step_properties {r : Regime} {n : ℕ} (F : FMatrix r n)
           rwa [← h1]
   exact hprop (i - 1) (by omega) (by omega)
 
-/-- **Lemma S1(1)**: For every `F : FMatrix r n` (`n ≥ 2`) and `0 ≤ i < m`,
+/-- **Lemma S2(1)**: For every `F : FMatrix r n` (`n ≥ 2`) and `0 ≤ i < m`,
 `D_{i, j} ∈ {0, 1, 2}` for all `j ≤ i` and `∑_{j=0}^i D_{i, j} = F_{i, i} ≥ 1`. -/
 theorem FMatrix.colDiff_bounds {r : Regime} {n : ℕ} (hn : 2 ≤ n) (F : FMatrix r n)
     {i : ℕ} (hi : i < size r n) :
@@ -684,7 +684,7 @@ def FMatrix.diagStep {r : Regime} {n : ℕ} (F : FMatrix r n) (i : ℕ) : ℤ :=
     (F.val i i : ℤ) - (F.val (i - 1) (i - 1) : ℤ)
   else 0
 
-/-- **Lemma S1(2) & (3)**: For `F : FMatrix r n` (`n ≥ 2`) and `1 ≤ i < m`,
+/-- **Lemma S2(2) & (3)**: For `F : FMatrix r n` (`n ≥ 2`) and `1 ≤ i < m`,
 `a_i = F.parentRank hn i` is the unique active parent (`a_i < i`, `1 ≤ D_{i-1, a_i}`) satisfying:
 - `F_{i-1, j} - F_{i, j} = I(a_i ≤ j)` for all `0 ≤ j < i`,
 - `D_{i, j} = D_{i-1, j} - I(j = a_i)` for all `0 ≤ j < i`,
@@ -790,7 +790,7 @@ theorem FMatrix.parentRank_spec {r : Regime} {n : ℕ} (hn : 2 ≤ n) (F : FMatr
   intro j hj
   rw [← hrd_eq j hj, hrd_char j hj]
 
-/-- Uniqueness of the parent rank in Lemma S1(2). -/
+/-- Uniqueness of the parent rank in Lemma S2(2). -/
 theorem FMatrix.parentRank_unique {r : Regime} {n : ℕ} (hn : 2 ≤ n) (F : FMatrix r n)
     {i a' : ℕ} (hi1 : 1 ≤ i) (hi2 : i < size r n) (ha' : a' < i)
     (hdrop : ∀ j < i, (F.val (i - 1) j : ℤ) - (F.val i j : ℤ) = if a' ≤ j then 1 else 0) :
@@ -842,7 +842,7 @@ lemma FMatrix.totalLineages_eq_diag {r : Regime} {n : ℕ} (hn : 2 ≤ n) (F : F
 
 /-! ### Theorem S1: Event-Rank Bijection `Phi : F_n ≃ S_n : Psi` -/
 
-/-- The forward map `Phi : F_n → S_n` (`main.tex` Theorem S1, L807-811). -/
+/-- The forward map `Phi : F_n → S_n` (`thm:supp_bijection`). -/
 def Phi {r : Regime} {n : ℕ} (hn : 2 ≤ n) (F : FMatrix r n) : EventSeq r n where
   a := F.parentRank hn
   e := F.diagStep
@@ -934,7 +934,7 @@ lemma psiVal_rowDrop {r : Regime} {n : ℕ} (s : EventSeq r n) {i j : ℕ}
   rw [hind]
   ring
 
-/-- The inverse map `Psi : S_n → F_n` (`main.tex` Theorem S1, L810). -/
+/-- The inverse map `Psi : S_n → F_n` (`thm:supp_bijection`). -/
 def Psi {r : Regime} {n : ℕ} (hn : 2 ≤ n) (s : EventSeq r n) : FMatrix r n where
   val := psiVal s
   zero_out := by

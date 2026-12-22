@@ -3,9 +3,9 @@ import Mathlib.Analysis.SpecialFunctions.Log.Basic
 import Mathlib.Tactic
 
 /-!
-# Ballot Numbers and Uniform Dyck-Path Transitions (Lemma S4 & Eq. `eq:ballot_ratio`)
+# Ballot Numbers and Uniform Dyck-Path Transitions (Lemma S1 & Eq. `eq:ballot_ratio`)
 
-This file formalizes Lemma S4 and Equation `eq:ballot_ratio` of the `TimetreeLM` manuscript:
+This file formalizes Lemma S1 (`lem:supp_ballot`) and Equation `eq:ballot_ratio` of the `TimetreeLM` manuscript:
 - Combinatorial definition of `Bal n x y` as the exact number of lattice paths from `(x, y)` to
   `(n - 1, n - 1)` taking unit `+x` and `+y` steps inside the region `{x' ≥ y'}`.
 - Recurrence, reflection-difference formula, closed form
@@ -354,7 +354,7 @@ private lemma balFormula_step {a b : ℕ} (hab : a ≤ b) (hpos : 0 < a + b) :
         rw [hsub2]
         omega
 
-/-- Reflection-principle difference formula for `Bal n x y` (Lemma S4 proof, L915). -/
+/-- Reflection-principle difference formula for `Bal n x y` (following Jennings-Shaffer et al., §5.2). -/
 theorem Bal_eq_choose_sub {n x y : ℕ} (hxy : y ≤ x) (hx : x ≤ n - 1) :
     Bal n x y =
       if x = n - 1 then 1
@@ -435,7 +435,7 @@ theorem Bal_mul_eq {n x y : ℕ} (hn : 1 ≤ n) (hxy : y ≤ x) (hx : x ≤ n - 
       choose_le_choose_of_le ha hab
     rw [Nat.mul_sub_left_distrib, hmul, ← Nat.mul_sub_right_distrib]
 
-/-- **Lemma S4(1)**: Closed-form ballot formula over `ℝ`:
+/-- **Lemma S1 (ballot count)**: Closed-form ballot formula over `ℝ`:
 `Bal(x, y) = ((x - y + 1) / (n - y)) * C(2n - 2 - x - y, n - 1 - x)`. -/
 theorem Bal_closed_form {n x y : ℕ} (hn : 1 ≤ n) (hxy : y ≤ x) (hx : x ≤ n - 1) :
     (Bal n x y : ℝ) =
@@ -461,7 +461,7 @@ theorem Bal_pos {n x y : ℕ} (hn : 1 ≤ n) (hxy : y ≤ x) (hx : x ≤ n - 1) 
     Nat.mul_pos (by omega) hch
   nlinarith
 
-/-- **Lemma S4(1) Catalan specialization**: `n * Bal n 1 0 = C(2n - 2, n - 1)` for `n ≥ 2`. -/
+/-- **Lemma S1 (Catalan specialization)**: `n * Bal n 1 0 = C(2n - 2, n - 1)` for `n ≥ 2`. -/
 theorem Bal_one_zero_mul {n : ℕ} (hn : 2 ≤ n) :
     n * Bal n 1 0 = Nat.choose (2 * n - 2) (n - 1) := by
   have h1 := Bal_mul_eq (n := n) (x := 1) (y := 0) (by omega) (by omega) (by omega)
@@ -482,7 +482,7 @@ theorem Bal_one_zero_mul {n : ℕ} (hn : 2 ≤ n) :
   rw [harg, harg2] at h1
   linarith
 
-/-- **Lemma S4(1) Catalan formula over `ℝ`**: `Bal(1, 0) = C_{n-1} = C(2n - 2, n - 1) / n`. -/
+/-- **Lemma S1 (Catalan formula over `ℝ`)**: `Bal(1, 0) = C_{n-1} = C(2n - 2, n - 1) / n`. -/
 theorem Bal_one_zero_eq_catalan {n : ℕ} (hn : 2 ≤ n) :
     (Bal n 1 0 : ℝ) = (Nat.choose (2 * n - 2) (n - 1) : ℝ) / (n : ℝ) := by
   have hcast : (n : ℝ) * (Bal n 1 0 : ℝ) = (Nat.choose (2 * n - 2) (n - 1) : ℝ) := by
@@ -507,7 +507,7 @@ theorem Bal_one_zero_eq_mathlib_catalan {n : ℕ} (hn : 2 ≤ n) :
   have hn_pos : 0 < n := by omega
   exact Nat.eq_of_mul_eq_mul_left hn_pos (h1.trans h3.symm)
 
-/-- **Lemma S4(2)**: Exact ballot transition ratio `Bal(x, y + 1) / Bal(x + 1, y)` in `(x, y, N)`
+/-- **Lemma S1(1) odds ratio**: Exact ballot transition ratio `Bal(x, y + 1) / Bal(x + 1, y)` in `(x, y, N)`
 coordinates whenever both diagonal transitions are admissible (`2 ≤ N ≤ 2n - 3 - i`). -/
 theorem Bal_ratio_sample_div_branch {n i N x y : ℕ}
     (hn : 2 ≤ n)
@@ -570,6 +570,71 @@ theorem Bal_log_odds {n i N x y : ℕ}
         (((n - y : ℕ) : ℝ) / ((n - 1 - x : ℕ) : ℝ))) := by
   rw [(Bal_ratio_sample_div_branch hn hN_lo hN_hi hsum hdiff hyx).2.2]
 
+/-- **Lemma S1(1) transition probability**: Exact closed-form sampling transition probability
+`Bal(x, y + 1) / Bal(x, y) = ((x - y) * (n - y)) / ((x - y + 1) * (2 * n - 2 - x - y))`
+whenever both diagonal transitions are admissible (`2 ≤ N ≤ 2n - 3 - i`). -/
+theorem Bal_transition_prob {n i N x y : ℕ}
+    (hn : 2 ≤ n)
+    (hN_lo : 2 ≤ N)
+    (hN_hi : N ≤ 2 * n - 3 - i)
+    (hsum : x + y = i)
+    (hdiff : x - y = N - 1)
+    (hyx : y ≤ x) :
+    (Bal n x (y + 1) : ℝ) / (Bal n x y : ℝ) =
+      (((x - y : ℕ) : ℝ) * ((n - y : ℕ) : ℝ)) /
+        (((x - y + 1 : ℕ) : ℝ) * ((2 * n - 2 - x - y : ℕ) : ℝ)) := by
+  have hx_lt : x + 1 ≤ n - 1 := by omega
+  have hy_lt : y + 1 ≤ x := by omega
+  have hne : ¬(x = n - 1 ∧ y = n - 1) := by omega
+  have hrec_nat : Bal n x y = Bal n (x + 1) y + Bal n x (y + 1) :=
+    Bal_recurrence hyx (by omega) hne
+  have hrec : (Bal n x y : ℝ) = (Bal n (x + 1) y : ℝ) + (Bal n x (y + 1) : ℝ) := by
+    exact_mod_cast hrec_nat
+  have hratio := (Bal_ratio_sample_div_branch hn hN_lo hN_hi hsum hdiff hyx).2.2
+  have hpos_y1 : (0 : ℝ) < (Bal n x (y + 1) : ℝ) := by
+    exact_mod_cast Bal_pos (by omega) hy_lt (by omega)
+  have hpos_x1 : (0 : ℝ) < (Bal n (x + 1) y : ℝ) := by
+    exact_mod_cast Bal_pos (by omega) (by omega) hx_lt
+  have hN1_pos : (0 : ℝ) < ((N + 1 : ℕ) : ℝ) := by positivity
+  have hnx1_pos : (0 : ℝ) < ((n - 1 - x : ℕ) : ℝ) := by
+    exact_mod_cast (show 0 < n - 1 - x by omega)
+  have hxy1_pos : (0 : ℝ) < ((x - y + 1 : ℕ) : ℝ) := by positivity
+  have hrem_pos : (0 : ℝ) < ((2 * n - 2 - x - y : ℕ) : ℝ) := by
+    exact_mod_cast (show 0 < 2 * n - 2 - x - y by omega)
+  have hcross :
+      (Bal n x (y + 1) : ℝ) * (((N + 1 : ℕ) : ℝ) * ((n - 1 - x : ℕ) : ℝ)) =
+        (Bal n (x + 1) y : ℝ) * (((N - 1 : ℕ) : ℝ) * ((n - y : ℕ) : ℝ)) := by
+    rw [div_mul_div_comm,
+      div_eq_div_iff (ne_of_gt hpos_x1) (ne_of_gt (mul_pos hN1_pos hnx1_pos))] at hratio
+    exact hratio.trans (mul_comm _ _)
+  have h1 : ((N - 1 : ℕ) : ℝ) = ((x - y : ℕ) : ℝ) := by
+    exact_mod_cast hdiff.symm
+  have h2 : ((N + 1 : ℕ) : ℝ) = ((x - y : ℕ) : ℝ) + 2 := by
+    exact_mod_cast (show N + 1 = (x - y) + 2 by omega)
+  have h3 : ((x - y + 1 : ℕ) : ℝ) = ((x - y : ℕ) : ℝ) + 1 := by
+    exact_mod_cast (show x - y + 1 = (x - y) + 1 by omega)
+  have h4 : ((2 * n - 2 - x - y : ℕ) : ℝ) =
+      2 * ((n - 1 - x : ℕ) : ℝ) + ((x - y : ℕ) : ℝ) := by
+    exact_mod_cast (show 2 * n - 2 - x - y = 2 * (n - 1 - x) + (x - y) by omega)
+  have h5 : ((n - y : ℕ) : ℝ) =
+      ((n - 1 - x : ℕ) : ℝ) + ((x - y : ℕ) : ℝ) + 1 := by
+    exact_mod_cast (show n - y = (n - 1 - x) + (x - y) + 1 by omega)
+  rw [h1, h2, h5] at hcross
+  rw [hrec, div_eq_div_iff (ne_of_gt (add_pos hpos_x1 hpos_y1))
+    (ne_of_gt (mul_pos hxy1_pos hrem_pos)), h3, h4, h5]
+  calc
+    (Bal n x (y + 1) : ℝ) *
+        ((((x - y : ℕ) : ℝ) + 1) * (2 * ((n - 1 - x : ℕ) : ℝ) + ((x - y : ℕ) : ℝ)))
+      = (Bal n x (y + 1) : ℝ) * ((((x - y : ℕ) : ℝ) + 2) * ((n - 1 - x : ℕ) : ℝ)) +
+          (((x - y : ℕ) : ℝ) * (((n - 1 - x : ℕ) : ℝ) + ((x - y : ℕ) : ℝ) + 1)) *
+            (Bal n x (y + 1) : ℝ) := by ring
+    _ = (Bal n (x + 1) y : ℝ) *
+          (((x - y : ℕ) : ℝ) * (((n - 1 - x : ℕ) : ℝ) + ((x - y : ℕ) : ℝ) + 1)) +
+          (((x - y : ℕ) : ℝ) * (((n - 1 - x : ℕ) : ℝ) + ((x - y : ℕ) : ℝ) + 1)) *
+            (Bal n x (y + 1) : ℝ) := by rw [hcross]
+    _ = (((x - y : ℕ) : ℝ) * (((n - 1 - x : ℕ) : ℝ) + ((x - y : ℕ) : ℝ) + 1)) *
+          ((Bal n (x + 1) y : ℝ) + (Bal n x (y + 1) : ℝ)) := by ring
+
 /-- Reciprocal ballot transition ratio `Bal(x + 1, y) / Bal(x, y + 1)` expressed directly in
 `(m, i, N)` where `m = 2 * n - 2`, `x + y = i`, `x - y = N - 1`:
 `Bal(x + 1, y) / Bal(x, y + 1) = ((m - i - N + 1) * (N + 1)) / ((m - i + N + 1) * (N - 1))`. -/
@@ -624,7 +689,7 @@ def diagY (e : ℕ → ℤ) : ℕ → ℕ
 noncomputable def ballotStepProb (n : ℕ) (e : ℕ → ℤ) (i : ℕ) : ℝ :=
   (Bal n (diagX e i) (diagY e i) : ℝ) / (Bal n (diagX e (i - 1)) (diagY e (i - 1)) : ℝ)
 
-/-- **Lemma S4(3)**: For any valid heterochronous diagonal path from `(1, 0)` to `(n - 1, n - 1)`
+/-- **Lemma S1(2)**: For any valid heterochronous diagonal path from `(1, 0)` to `(n - 1, n - 1)`
 staying in `{x ≥ y}` (i.e., `diagY e i ≤ diagX e i ≤ n - 1` for all `i < 2 * n - 2` and
 `diagX e (2 * n - 3) = n - 1`, `diagY e (2 * n - 3) = n - 1`), the product of ballot step
 probabilities telescopes identically to `1 / C_{n-1}`. -/
