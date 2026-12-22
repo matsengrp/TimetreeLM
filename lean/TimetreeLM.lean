@@ -3,6 +3,9 @@ import TimetreeLM.EventBijection
 import TimetreeLM.Neutral
 import TimetreeLM.NonTrivial
 import TimetreeLM.HazardEquiv
+import TimetreeLM.CongruenceFisher
+import TimetreeLM.RankObstruction
+import TimetreeLM.SemiMarkovCongruence
 
 /-!
 # TimetreeLM: Formalized Discrete Combinatorial and Algebraic Core

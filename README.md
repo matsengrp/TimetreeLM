@@ -2,7 +2,7 @@
 
 Probabilistic language model for unlabeled isochronous and heterochronous phylogenetic ranked tree shapes and timetrees.
 
-`timetreelm` implements the $O(n)$ event-sequence representation of isochronous and fully heterochronous ranked tree shapes, its exact discrete-hazard equivalence with lexicographic $\mathbf{F}$-matrix autoregressive models, exact neutral zero-initialization, shape-time waiting-time decoding, diagnostic lower-triangular heatmaps, and an $O(n^2)$ causal transformer with KV-cached sampling. Machine-checked Lean 4 proofs of the discrete combinatorial core live in [`lean/`](lean/README.md).
+`timetreelm` implements the $O(n)$ event-sequence representation of isochronous and fully heterochronous ranked tree shapes, its exact discrete-hazard equivalence with lexicographic $\mathbf{F}$-matrix autoregressive models, exact neutral zero-initialization, shape-time waiting-time decoding, diagnostic lower-triangular heatmaps, and an $O(n^2)$ causal transformer with KV-cached sampling. Machine-checked Lean 4 proofs of the discrete combinatorial core, Proposition S2 (rank obstruction), and the deterministic analytical cores of Propositions S1, S4, and S5 live in [`lean/`](lean/README.md).
 
 ## Package Layout
 
